@@ -21,6 +21,11 @@ from power import calculate_echelon_watts
 from storage import WorkoutRecorder, WorkoutStore
 
 POLL_INTERVAL_SECONDS = 2.0
+# The bike advertises 0bf669f0-…, while the GATT service we connect to is
+# 0bf669f1-…; only the first part is shared, so match on the prefix.
+ADVERTISED_UUID_PREFIX = "0bf669f"
+ECHELON_NAME_HINT = "ECH"
+SCAN_TIMEOUT_SECONDS = 12.0
 
 log = logging.getLogger("echelon-bike")
 
@@ -91,15 +96,17 @@ class BikeService:
 
     async def scan(self) -> list[dict[str, Any]]:
         self.state = "scanning"
-        self.event("Scanning for BLE devices (8 seconds)…")
+        self.event(f"Scanning for BLE devices ({SCAN_TIMEOUT_SECONDS:.0f} seconds)…")
         try:
-            devices = await BleakScanner.discover(timeout=8.0, return_adv=True)
+            devices = await BleakScanner.discover(timeout=SCAN_TIMEOUT_SECONDS, return_adv=True)
             result = []
             for _address, pair in devices.items():
                 device, adv = pair
                 name = device.name or adv.local_name or ""
                 uuids = [u.lower() for u in (adv.service_uuids or [])]
-                if name.upper().startswith("ECH") or SERVICE_UUID in uuids:
+                named = ECHELON_NAME_HINT in name.upper()
+                advertised = any(u.startswith(ADVERTISED_UUID_PREFIX) for u in uuids)
+                if named or advertised:
                     result.append({
                         "name": name or "(unnamed Echelon device)",
                         "address": device.address,
@@ -107,7 +114,10 @@ class BikeService:
                         "service_uuids": uuids,
                     })
             self.state = "disconnected"
-            self.event(f"Scan complete: {len(result)} possible Echelon device(s).")
+            self.event(
+                f"Scan complete: {len(result)} possible Echelon device(s) "
+                f"among {len(devices)} nearby."
+            )
             return result
         except Exception as exc:
             self.state = "error"
