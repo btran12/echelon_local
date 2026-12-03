@@ -4,22 +4,21 @@
  * The local build talks to app.py on the same origin. The hosted build talks to
  * API Gateway, where the BLE bridge (aws_agent.py) is the only thing connected
  * to the bike. This shim:
- *   - routes /api/* and /status style paths to the AWS API with x-api-token
+ *   - routes /api/* and /status style paths to the AWS API
  *   - implements the WebSocket endpoint with polling
  *   - turns the asynchronous AWS commands into the synchronous responses the
  *     dashboard expects (scan, connect, disconnect, workout start/stop)
- *   - wires the API URL/token fields into the shared settings dialog
+ *   - wires the API URL field into the shared settings dialog
  */
 (function () {
   'use strict';
 
-  const KEYS = { api: 'echelon.apiUrl', token: 'echelon.apiToken' };
+  const KEYS = { api: 'echelon.apiUrl' };
   const config = window.ECHELON_CONFIG || {};
   const nativeFetch = window.fetch.bind(window);
   const NativeWebSocket = window.WebSocket;
   const settings = {
     apiUrl: String(localStorage.getItem(KEYS.api) || config.apiUrl || '').replace(/\/+$/, ''),
-    token: localStorage.getItem(KEYS.token) || '',
   };
   let waiters = [];
 
@@ -46,7 +45,7 @@
 
   // --------------------------------------------------------------- settings
   function needsConfig() {
-    return !settings.apiUrl || !settings.token;
+    return !settings.apiUrl;
   }
 
   function setStatus(message) {
@@ -58,9 +57,7 @@
     const group = document.getElementById('cloudSettings');
     if (group) group.hidden = false;
     const url = document.getElementById('apiUrlInput');
-    const token = document.getElementById('apiTokenInput');
     if (url) url.value = settings.apiUrl;
-    if (token) token.value = settings.token;
   }
 
   function openForConfig(message) {
@@ -75,27 +72,19 @@
 
   async function ensureConfig() {
     if (!needsConfig()) return true;
-    openForConfig('Enter the API token for your Echelon service.');
+    openForConfig('Enter the API URL for your Echelon service.');
     return waitForConfig();
   }
 
   function saveSettings() {
     const urlInput = document.getElementById('apiUrlInput');
-    const tokenInput = document.getElementById('apiTokenInput');
     const apiUrl = String((urlInput && urlInput.value) || '').trim().replace(/\/+$/, '');
-    const token = String((tokenInput && tokenInput.value) || '').trim();
     if (!/^https?:\/\//i.test(apiUrl)) {
       setStatus('Enter the full https API URL.');
       return;
     }
-    if (!token) {
-      setStatus('Enter the API token from your CloudFormation deploy output.');
-      return;
-    }
     settings.apiUrl = apiUrl;
-    settings.token = token;
     localStorage.setItem(KEYS.api, apiUrl);
-    localStorage.setItem(KEYS.token, token);
     setStatus('Saved.');
     const pending = waiters;
     waiters = [];
@@ -103,32 +92,10 @@
     window.dispatchEvent(new Event('echelon:configured'));
   }
 
-  function forgetToken() {
-    settings.token = '';
-    localStorage.removeItem(KEYS.token);
-    const input = document.getElementById('apiTokenInput');
-    if (input) input.value = '';
-    setStatus('Token removed. Add it again to load ride history.');
-  }
-
   // ------------------------------------------------------------------- http
   async function request(path, init) {
     await ensureConfig();
-    const options = Object.assign({}, init);
-    const headers = Object.assign({}, (init && init.headers) || {});
-    headers['x-api-token'] = settings.token;
-    options.headers = headers;
-
-    let response = await nativeFetch(settings.apiUrl + path, options);
-    if (response.status === 401) {
-      openForConfig('The API token was rejected. Enter the current token.');
-      const saved = await waitForConfig();
-      if (saved) {
-        headers['x-api-token'] = settings.token;
-        response = await nativeFetch(settings.apiUrl + path, options);
-      }
-    }
-    return response;
+    return nativeFetch(settings.apiUrl + path, init);
   }
 
   function getJson(path) {
@@ -383,7 +350,6 @@
   document.addEventListener('DOMContentLoaded', () => {
     fillFields();
     document.getElementById('saveApiBtn')?.addEventListener('click', saveSettings);
-    document.getElementById('forgetTokenBtn')?.addEventListener('click', forgetToken);
 
     const hint = document.getElementById('dbHint');
     if (hint) hint.textContent = 'History: AWS DynamoDB';
@@ -391,13 +357,12 @@
     if (foot) foot.textContent = 'Hosted dashboard · data in your AWS account';
 
     if (needsConfig()) {
-      openForConfig('Enter the API token from your CloudFormation deploy output.');
+      openForConfig('Enter the API URL for your Echelon service.');
     }
   });
 
   window.EchelonCloud = {
     saveSettings,
-    forgetToken,
     get settings() { return { ...settings }; },
   };
 })();

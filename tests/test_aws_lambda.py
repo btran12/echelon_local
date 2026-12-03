@@ -10,25 +10,23 @@ from moto import mock_aws
 
 HANDLER_PATH = Path(__file__).resolve().parents[1] / "aws" / "lambda" / "index.py"
 TABLE_NAME = "echelon-test"
-TOKEN = "test-token-0123456789"
 
 
 def load_handler():
     os.environ["TABLE_NAME"] = TABLE_NAME
-    os.environ["API_TOKEN"] = TOKEN
     spec = importlib.util.spec_from_file_location("echelon_lambda_under_test", HANDLER_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def api_event(method, path, body=None, token=TOKEN, query=None, path_params=None):
+def api_event(method, path, body=None, query=None, path_params=None):
     return {
         "requestContext": {"http": {"method": method}},
         "rawPath": path,
         "queryStringParameters": query,
         "pathParameters": path_params,
-        "headers": {"x-api-token": token} if token is not None else {},
+        "headers": {},
         "body": json.dumps(body) if body is not None else None,
     }
 
@@ -95,15 +93,12 @@ class AwsHandlerTests(unittest.TestCase):
     def call(self, method, path, body=None, **kwargs):
         return self.handler(api_event(method, path, body, **kwargs), None)
 
-    def test_health_is_public_and_other_routes_require_token(self):
-        health = self.handler(api_event("GET", "/health", token=None), None)
+    def test_routes_are_public(self):
+        health = self.handler(api_event("GET", "/health"), None)
         self.assertEqual(health["statusCode"], 200)
 
-        unauthorized = self.handler(api_event("GET", "/status", token=None), None)
-        self.assertEqual(unauthorized["statusCode"], 401)
-
-        wrong = self.handler(api_event("GET", "/status", token="nope"), None)
-        self.assertEqual(wrong["statusCode"], 401)
+        status = self.handler(api_event("GET", "/status"), None)
+        self.assertEqual(status["statusCode"], 200)
 
     def test_command_lifecycle(self):
         created = self.call("POST", "/scan")

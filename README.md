@@ -184,7 +184,7 @@ Open **Settings** (gear icon in the header) to change, per browser:
 - **Distance units** — Miles (default, with mph) or Kilometres.
 - **Theme** — white (default) or dark. Both are flat, gradient-free themes.
 
-The same dialog holds the API URL and token when the hosted build needs them.
+The same dialog holds the API URL when the hosted build needs it.
 
 On phones the three views become separate pages navigated from a floating,
 glass-style bar at the bottom. Live, Trends, and Workouts each deep-link by hash
@@ -243,7 +243,8 @@ The parser only exposes fields directly supported by the public QZ packet parsin
 - 5-byte F0 D2 frame: resistance from byte 3.
 
 Speed is an estimate from cadence using the relationship QZ uses for its non-power-based
-speed mode (0.375 km/h per rpm).
+speed mode (0.375 km/h per rpm). The stream carries only what the bike reports, so the
+browser derives speed and power itself.
 
 Power is an estimate, not a measurement. The bike never reports watts, so the dashboard
 derives them from the cadence and resistance it does stream, using the empirical model in
@@ -258,9 +259,10 @@ watts      = (magnetic + drivetrain) * gain          # gain defaults to 1.0
 `calculate_echelon_watts(cadence, resistance, gain=1.0, match_official_app=False)` clamps
 resistance to 1-32, returns 0 W at zero cadence, and can scale by `gain` for a bike that
 feels stiffer or looser than average. `match_official_app=True` applies another 1.2x to
-line up with the more generous official Echelon Fit app readings. The browser build uses
-its own port of the same formula, and the test suite asserts both produce identical values.
-Treat the number as comparative effort, not as a calibrated power meter.
+line up with the more generous official Echelon Fit app readings. `power.py` is the
+reference implementation; `static/app.js` carries the same formula and computes watts in
+the browser from the raw telemetry. Treat the number as comparative effort, not as a
+calibrated power meter.
 
 ## Run on AWS (hosted dashboard + BLE agent)
 
@@ -275,10 +277,9 @@ BLE link while everything else lives in AWS:
 Deploy the service:
 
 ```powershell
-$token = python -c "import secrets; print(secrets.token_urlsafe(32))"
 aws cloudformation deploy --template-file cloudformation/echelon-aws.yaml `
   --stack-name echelon-ride `
-  --parameter-overrides "ApiToken=$token" "TableName=echelon-state" `
+  --parameter-overrides "TableName=echelon-state" `
   --capabilities CAPABILITY_IAM --region us-east-1
 ```
 
@@ -287,14 +288,12 @@ production branch** workflow builds the site and force-pushes it to a `productio
 branch; set **Settings → Pages → Source** to **Deploy from a branch**, choose
 **`production`** and **`/ (root)`**, then open `https://YOUR_USER.github.io/YOUR_REPO/`.
 
-The API URL is baked into the build. On first open the settings dialog asks for the API
-token; paste it once and it stays in that browser.
+The API URL is baked into the build; if it changes, set it once in Settings.
 
 Run the agent on the machine with Bluetooth:
 
 ```powershell
 $env:ECHELON_API_URL = "https://YOUR_API_ID.execute-api.REGION.amazonaws.com"
-$env:ECHELON_API_TOKEN = "the-token-from-the-deploy-step"
 python aws_agent.py
 ```
 
@@ -314,10 +313,11 @@ the internet. BLE logs can contain device identifiers; redact them before sharin
 `data/echelon.db` contains your ride history and timestamps, and `data/access_pin.txt` holds
 the current PIN — treat both as personal data when backing up or sharing the project folder.
 
-The AWS stack uses a shared `x-api-token` header. It is a simple gate, not a full auth
-system: anyone holding the token can read ride history and queue commands, and the hosted
-dashboard keeps it in browser storage. Narrow `AllowedOrigins` to your Pages origin, and
-rotate the token by updating the stack. Add Cognito or an IAM authorizer for production use.
+The AWS stack has no API key: routes are public to anyone who knows the API URL, and the
+Lambda writes ride history and queues commands without an authorizer. CORS restricts which
+browser origins can call it, but CORS is not authentication. Treat the URL as private, keep
+`AllowedOrigins` narrow (your Pages origin, not `*`), and add Cognito or an IAM authorizer
+before using this beyond a personal setup.
 
 ## Troubleshooting
 

@@ -21,5 +21,13 @@ class ProtocolTests(unittest.TestCase):
         result = decode_telemetry(bytes.fromhex("F0 D2 00 0A 00"))
         self.assertEqual(result["resistance"], 10)
 
+    def test_telemetry_is_raw_bike_data_only(self):
+        result = decode_telemetry(bytes.fromhex("00 00 00 00 3C 00 00 00 64 00 50 00 00"))
+        self.assertEqual(result["elapsed_seconds"], 60)
+        self.assertEqual(result["distance_km"], 1.0)
+        self.assertEqual(result["cadence_rpm"], 80)
+        self.assertNotIn("speed_kph_estimate", result)
+        self.assertNotIn("power_watts", result)
+
 if __name__ == "__main__":
     unittest.main()

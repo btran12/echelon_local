@@ -30,7 +30,6 @@ from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 TABLE_NAME = os.environ["TABLE_NAME"]
-API_TOKEN = os.environ["API_TOKEN"]
 TABLE = boto3.resource("dynamodb").Table(TABLE_NAME)
 
 WORKOUT_PK = "WORKOUT"
@@ -90,14 +89,6 @@ def _body(event):
     except json.JSONDecodeError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
-
-
-def _header(event, name):
-    headers = event.get("headers") or {}
-    for key, value in headers.items():
-        if key.lower() == name.lower():
-            return value
-    return None
 
 
 def _now():
@@ -556,9 +547,6 @@ def handler(event, context):
 
     if path == "/health":
         return _response(200, {"ok": True})
-
-    if _header(event, "x-api-token") != API_TOKEN:
-        return _response(401, {"error": "unauthorized"})
 
     try:
         if path == "/status" and method == "GET":

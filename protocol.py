@@ -68,20 +68,20 @@ def init_frames() -> list[bytes]:
     return [init1, init1, init1, init1, init2, init1]
 
 def decode_telemetry(frame: bytes) -> dict | None:
-    """Decode only fields grounded in QZ's public packet parser."""
+    """Decode only the values the bike itself reports.
+
+    Speed and power are not part of the BLE packet. The dashboard derives them
+    from cadence and resistance so the stream stays raw bike data.
+    """
     if len(frame) == 5 and frame[0:2] == b"\xF0\xD2":
         return {"resistance": int(frame[3])}
     if len(frame) == 13:
         elapsed_raw = (frame[3] << 8) | frame[4]
         distance_km = ((frame[7] << 8) | frame[8]) / 100.0
         cadence = int(frame[10])
-        # QZ uses this relationship in its non-power-based speed mode.
-        speed = 0.37497622 * cadence
         return {
             "elapsed_seconds": int(elapsed_raw),
             "distance_km": round(distance_km, 2),
             "cadence_rpm": cadence,
-            "speed_kph_estimate": round(speed, 2),
-            "power_watts": None,
         }
     return None

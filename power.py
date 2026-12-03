@@ -9,9 +9,9 @@ friction:
     magnetic   = 0.0022 * e^(0.115 * resistance) * cadence^1.85
     drivetrain = 0.25 * cadence
 
-The value is computed by the process that owns the BLE link (the local app or
-``aws_agent.py``) and travels to the dashboard as ``power_watts``; the browser
-never recalculates it.
+This module is the reference implementation. The dashboard carries the same
+formula in ``static/app.js`` and computes watts in the browser, because the API
+streams only raw bike data (cadence, resistance, distance, elapsed time).
 """
 
 from __future__ import annotations

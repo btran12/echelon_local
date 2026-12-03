@@ -5,14 +5,6 @@ Description: >-
   compute does not provide a Bluetooth radio.
 
 Parameters:
-  ApiToken:
-    Type: String
-    NoEcho: true
-    MinLength: 16
-    Description: >-
-      Shared secret sent as the x-api-token header by the local agent and by
-      callers. Use a long random value.
-
   AllowedOrigins:
     Type: CommaDelimitedList
     Default: "*"
@@ -119,7 +111,6 @@ Resources:
       Environment:
         Variables:
           TABLE_NAME: !Ref StateTable
-          API_TOKEN: !Ref ApiToken
       Code:
         ZipFile: |
           """AWS API handler for the Echelon control plane.
@@ -154,7 +145,6 @@ Resources:
           from botocore.exceptions import ClientError
 
           TABLE_NAME = os.environ["TABLE_NAME"]
-          API_TOKEN = os.environ["API_TOKEN"]
           TABLE = boto3.resource("dynamodb").Table(TABLE_NAME)
 
           WORKOUT_PK = "WORKOUT"
@@ -214,14 +204,6 @@ Resources:
               except json.JSONDecodeError:
                   return {}
               return parsed if isinstance(parsed, dict) else {}
-
-
-          def _header(event, name):
-              headers = event.get("headers") or {}
-              for key, value in headers.items():
-                  if key.lower() == name.lower():
-                      return value
-              return None
 
 
           def _now():
@@ -681,9 +663,6 @@ Resources:
               if path == "/health":
                   return _response(200, {"ok": True})
 
-              if _header(event, "x-api-token") != API_TOKEN:
-                  return _response(401, {"error": "unauthorized"})
-
               try:
                   if path == "/status" and method == "GET":
                       return _response(200, _latest_state())
@@ -842,7 +821,6 @@ Resources:
         AllowOrigins: !Ref AllowedOrigins
         AllowHeaders:
           - content-type
-          - x-api-token
         AllowMethods:
           - GET
           - POST
@@ -1020,7 +998,6 @@ Outputs:
     Value: !Ref StateTable
 
   AgentSetup:
-    Description: Environment variables for aws_agent.py on the BLE-capable machine.
+    Description: Environment variable for aws_agent.py on the BLE-capable machine.
     Value: !Sub |
       ECHELON_API_URL=https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
-      ECHELON_API_TOKEN=<the ApiToken you supplied to CloudFormation>

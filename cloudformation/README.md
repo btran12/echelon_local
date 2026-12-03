@@ -36,12 +36,10 @@ Prerequisites: AWS CLI v2 configured with credentials, and permission to create
 IAM roles, Lambda functions, API Gateway APIs, DynamoDB tables, and log groups.
 
 ```bash
-TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-
 aws cloudformation deploy \
   --template-file cloudformation/echelon-aws.yaml \
   --stack-name echelon-ride \
-  --parameter-overrides ApiToken="$TOKEN" TableName=echelon-state \
+  --parameter-overrides TableName=echelon-state \
   --capabilities CAPABILITY_IAM \
   --region us-east-1
 ```
@@ -49,10 +47,9 @@ aws cloudformation deploy \
 PowerShell:
 
 ```powershell
-$token = python -c "import secrets; print(secrets.token_urlsafe(32))"
 aws cloudformation deploy --template-file cloudformation/echelon-aws.yaml `
   --stack-name echelon-ride `
-  --parameter-overrides "ApiToken=$token" "TableName=echelon-state" `
+  --parameter-overrides "TableName=echelon-state" `
   --capabilities CAPABILITY_IAM --region us-east-1
 ```
 
@@ -63,8 +60,7 @@ aws cloudformation describe-stacks --stack-name echelon-ride \
   --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text
 ```
 
-Keep the token somewhere safe: it is a `NoEcho` parameter and is not returned by
-the stack.
+The API has no shared secret to store or rotate.
 
 ### Lock down CORS (recommended after the first deploy)
 
@@ -75,7 +71,7 @@ Once you know your Pages URL, redeploy with your origin:
 aws cloudformation deploy \
   --template-file cloudformation/echelon-aws.yaml \
   --stack-name echelon-ride \
-  --parameter-overrides ApiToken="$TOKEN" AllowedOrigins="https://YOUR_USER.github.io" \
+  --parameter-overrides AllowedOrigins="https://YOUR_USER.github.io" \
   --capabilities CAPABILITY_IAM --region us-east-1
 ```
 
@@ -88,7 +84,6 @@ On the machine that can see the bike:
 ```bash
 pip install -r requirements.txt
 export ECHELON_API_URL="https://YOUR_API_ID.execute-api.REGION.amazonaws.com"
-export ECHELON_API_TOKEN="the-token-from-the-deploy-step"
 python aws_agent.py
 ```
 
@@ -96,7 +91,6 @@ PowerShell:
 
 ```powershell
 $env:ECHELON_API_URL = "https://YOUR_API_ID.execute-api.REGION.amazonaws.com"
-$env:ECHELON_API_TOKEN = "the-token-from-the-deploy-step"
 python aws_agent.py
 ```
 
@@ -131,8 +125,8 @@ result to a `production` branch:
    production branch → Run workflow**).
 2. In **Settings → Pages**, set **Source** to **Deploy from a branch**, choose
    the **`production`** branch and the **`/ (root)`** folder, then save.
-3. Open `https://YOUR_USER.github.io/YOUR_REPO/` and paste the API token into
-   the settings dialog.
+3. Open `https://YOUR_USER.github.io/YOUR_REPO/` and confirm the API URL in the
+   settings dialog.
 
 The workflow force-pushes a single commit containing only the built site, so the
 `production` branch always mirrors `web/dist` and never accumulates history.
@@ -140,13 +134,13 @@ Rebuilds happen automatically; there is no Pages API or artifact step involved.
 
 The API URL is baked into the build (default
 `https://z9ngz05zw0.execute-api.us-east-1.amazonaws.com`; override with
-`--api-url` or the `ECHELON_API_URL` repository variable). The token and display
-preferences are stored in the browser's `localStorage` under `echelon.apiToken`,
-`echelon.apiUrl`, `echelon.units` (`mi` or `km`, default `mi`), and
+`--api-url` or the `ECHELON_API_URL` repository variable). The URL and display
+preferences are stored in the browser's `localStorage` under `echelon.apiUrl`,
+`echelon.units` (`mi` or `km`, default `mi`), and
 `echelon.theme` (`light` or `dark`, default `light`). The **Settings** dialog
 opened from the gear in the header holds the bike connection controls (status,
 Scan, Connect/Disconnect), the connection log, the display preferences, and the
-API credentials.
+API URL.
 
 ### Local preview
 
@@ -162,15 +156,12 @@ URL baked into the site.
 
 ## API
 
-All routes except `/health` require the header:
-
-```text
-x-api-token: <ApiToken>
-```
+The API has no authentication; any caller that knows the URL can use these
+routes. Restrict `AllowedOrigins` and keep the URL private.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/health` | Health check, no token required |
+| GET | `/health` | Health check |
 | GET | `/status` | Flat live status (state, device, latest telemetry, active workout) |
 | GET | `/events` | Last 100 connection-log events |
 | POST | `/scan` | Queue a BLE scan; returns a `command_id` |
@@ -203,18 +194,17 @@ Example:
 
 ```bash
 API="https://YOUR_API_ID.execute-api.REGION.amazonaws.com"
-TOKEN="the-token-from-the-deploy-step"
 
-curl -s -H "x-api-token: $TOKEN" "$API/health"
-curl -s -X POST -H "x-api-token: $TOKEN" "$API/scan"
-curl -s -H "x-api-token: $TOKEN" "$API/scan-result"
-curl -s -X POST -H "x-api-token: $TOKEN" \
+curl -s "$API/health"
+curl -s -X POST "$API/scan"
+curl -s "$API/scan-result"
+curl -s -X POST \
   -H "content-type: application/json" \
   -d '{"address":"C8:04:1C:16:B0:11","name":"ECH-SPORT-030107"}' \
   "$API/connect"
-curl -s -H "x-api-token: $TOKEN" "$API/status"
-curl -s -H "x-api-token: $TOKEN" "$API/workouts?limit=10"
-curl -s -H "x-api-token: $TOKEN" "$API/stats?days=30"
+curl -s "$API/status"
+curl -s "$API/workouts?limit=10"
+curl -s "$API/stats?days=30"
 ```
 
 ## Data layout
@@ -233,12 +223,10 @@ agent re-upload a workout idempotently.
 
 ## Security notes
 
-- The shared token is a simple gate, not a full auth system. Anyone with the
-  token can read your ride history and queue commands. Rotate it by updating the
-  stack with a new `ApiToken` value and restarting the agent.
-- The dashboard stores the token in `localStorage`, so treat the hosted site as
-  a personal tool. Do not publish the token in the repository.
-- Prefer narrowing `AllowedOrigins` to your Pages origin.
+- There is no API key. Anyone who knows the API URL can read your ride history
+  and queue commands, so treat the URL as private and do not publish it.
+- Prefer narrowing `AllowedOrigins` to your Pages origin. CORS is not
+  authentication.
 - Events expire after 7 days via DynamoDB TTL.
 - DynamoDB point-in-time recovery and encryption at rest are enabled.
 

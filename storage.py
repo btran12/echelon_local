@@ -20,6 +20,10 @@ from typing import Any, Callable
 
 SAMPLE_INTERVAL_SECONDS = 5.0
 FLUSH_INTERVAL_SECONDS = 30.0
+# QZ's non-power-based speed relationship (km/h per rpm). Stored workouts keep
+# speed columns for history/CSV compatibility, so the aggregate is rebuilt from
+# the raw cadence here instead of being carried on the live telemetry stream.
+KMH_PER_RPM = 0.37497622
 # Sessions shorter than this are treated as noise (e.g. a single test packet).
 MIN_TRACKED_SECONDS = 10
 MIN_TRACKED_SAMPLES = 2
@@ -399,7 +403,7 @@ class WorkoutRecorder:
 
         assert self.workout_id is not None
         cadence = metrics.get("cadence_rpm")
-        speed = metrics.get("speed_kph_estimate")
+        speed = round(cadence * KMH_PER_RPM, 2) if cadence is not None else None
         resistance = metrics.get("resistance")
         distance = metrics.get("distance_km")
         elapsed = metrics.get("elapsed_seconds")
@@ -431,7 +435,6 @@ class WorkoutRecorder:
             self._pending.append({
                 "t": max(0, int(now - self._started_clock)),
                 "cadence": cadence,
-                "speed": speed,
                 "resistance": resistance,
                 "distance": distance,
             })

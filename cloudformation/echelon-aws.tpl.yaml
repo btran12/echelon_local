@@ -5,14 +5,6 @@ Description: >-
   compute does not provide a Bluetooth radio.
 
 Parameters:
-  ApiToken:
-    Type: String
-    NoEcho: true
-    MinLength: 16
-    Description: >-
-      Shared secret sent as the x-api-token header by the local agent and by
-      callers. Use a long random value.
-
   AllowedOrigins:
     Type: CommaDelimitedList
     Default: "*"
@@ -119,7 +111,6 @@ Resources:
       Environment:
         Variables:
           TABLE_NAME: !Ref StateTable
-          API_TOKEN: !Ref ApiToken
       Code:
         ZipFile: |
           # __LAMBDA_CODE__
@@ -141,7 +132,6 @@ Resources:
         AllowOrigins: !Ref AllowedOrigins
         AllowHeaders:
           - content-type
-          - x-api-token
         AllowMethods:
           - GET
           - POST
@@ -319,7 +309,6 @@ Outputs:
     Value: !Ref StateTable
 
   AgentSetup:
-    Description: Environment variables for aws_agent.py on the BLE-capable machine.
+    Description: Environment variable for aws_agent.py on the BLE-capable machine.
     Value: !Sub |
       ECHELON_API_URL=https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
-      ECHELON_API_TOKEN=<the ApiToken you supplied to CloudFormation>

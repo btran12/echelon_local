@@ -7,9 +7,15 @@ workouts, and executes commands queued by the web dashboard.
 
 Environment:
     ECHELON_API_URL    e.g. https://abc123.execute-api.us-east-1.amazonaws.com
-    ECHELON_API_TOKEN  the same ApiToken supplied to CloudFormation
     ECHELON_DB         optional SQLite path (default data/echelon.db)
     ECHELON_SYNC_LIMIT optional number of local workouts to backfill (default 200)
+    ECHELON_LOG_FILE   optional path to also write the log to a file (used by
+                       the Windows startup task, which has no console)
+    ECHELON_DEVICE_ADDRESS
+                       optional BLE address to auto-connect to on startup;
+                       without it the agent scans once and uses the first
+                       Echelon device it finds
+    ECHELON_DEVICE_NAME optional display name paired with the address
 """
 
 from __future__ import annotations
@@ -36,6 +42,8 @@ DB_PATH = Path(os.environ.get("ECHELON_DB", str(BASE_DIR / "data" / "echelon.db"
 SYNC_INTERVAL_SECONDS = 30.0
 ACTIVE_SNAPSHOT_SECONDS = 10.0
 ACTIVE_SAMPLE_LIMIT = 600
+AUTO_CONNECT_ATTEMPTS = 3
+AUTO_CONNECT_RETRY_SECONDS = 15.0
 
 # Actions where only the newest queued command matters; an older one is stale
 # by the time the agent gets to it (e.g. a burst of dashboard Scan clicks).
@@ -53,9 +61,8 @@ def aws_workout_id(workout: dict[str, Any]) -> str:
 
 
 class AwsAgent:
-    def __init__(self, base_url: str, token: str, store: WorkoutStore) -> None:
+    def __init__(self, base_url: str, store: WorkoutStore) -> None:
         self.base_url = base_url.rstrip("/")
-        self.token = token
         self.store = store
         self.bike = BikeService(store)
         self.session: aiohttp.ClientSession | None = None
@@ -67,11 +74,13 @@ class AwsAgent:
         self.last_sync = 0.0
         self.last_active_post = 0.0
         self.last_active_marker: str | None = None
-        self.published_workout = False
+        # None until the first post: a crash or killed agent can leave a workout
+        # snapshot behind in AWS, so the first post with no local session clears it.
+        self.published_workout: bool | None = None
         self.running = True
 
     def _headers(self) -> dict[str, str]:
-        return {"x-api-token": self.token, "content-type": "application/json"}
+        return {"content-type": "application/json"}
 
     async def _request(self, method: str, path: str, payload: Any = None) -> Any:
         if self.session is None:
@@ -122,8 +131,9 @@ class AwsAgent:
             marker != self.last_active_marker or now - self.last_active_post >= ACTIVE_SNAPSHOT_SECONDS
         )
         # Tell the API once when a tracked session ends so the stored snapshot
-        # does not linger and leave the dashboard on "Stop workout".
-        ended = snapshot is None and self.published_workout
+        # does not linger and leave the dashboard on "Stop workout". An unknown
+        # state (fresh process) also clears a snapshot left by a previous run.
+        ended = snapshot is None and self.published_workout is not False
 
         if (
             encoded == self.last_core
@@ -238,10 +248,43 @@ class AwsAgent:
                 self.seen_commands.discard(command_id)
                 log.warning("Could not acknowledge command %s: %s", command_id, exc)
 
+    async def _auto_connect(self) -> None:
+        """Connect to the bike on startup so the dashboard is live without a click."""
+        address = os.environ.get("ECHELON_DEVICE_ADDRESS", "").strip()
+        name = os.environ.get("ECHELON_DEVICE_NAME", "").strip() or "Echelon"
+
+        if not address:
+            try:
+                devices = await self.bike.scan()
+            except Exception as exc:
+                log.warning("Startup scan failed: %s", exc)
+                return
+            if not devices:
+                log.info("No Echelon device found at startup; use Connect in the dashboard.")
+                return
+            address = str(devices[0]["address"])
+            name = str(devices[0].get("name") or "Echelon")
+
+        for attempt in range(1, AUTO_CONNECT_ATTEMPTS + 1):
+            if not self.running:
+                return
+            try:
+                await self.bike.connect(address, name)
+                log.info("Auto-connected to %s (%s)", name, address)
+                return
+            except Exception as exc:
+                log.warning(
+                    "Auto-connect attempt %s/%s failed: %s",
+                    attempt, AUTO_CONNECT_ATTEMPTS, exc,
+                )
+                if attempt < AUTO_CONNECT_ATTEMPTS:
+                    await asyncio.sleep(AUTO_CONNECT_RETRY_SECONDS)
+
     async def run(self) -> None:
         timeout = aiohttp.ClientTimeout(total=20)
         self.session = aiohttp.ClientSession(timeout=timeout)
         try:
+            await self._auto_connect()
             while self.running:
                 try:
                     await self._post_telemetry()
@@ -261,12 +304,11 @@ class AwsAgent:
 
 async def main() -> None:
     base_url = os.environ.get("ECHELON_API_URL", "").strip()
-    token = os.environ.get("ECHELON_API_TOKEN", "").strip()
-    if not base_url or not token:
-        raise SystemExit("ECHELON_API_URL and ECHELON_API_TOKEN must be set")
+    if not base_url:
+        raise SystemExit("ECHELON_API_URL must be set")
 
     store = WorkoutStore(DB_PATH)
-    agent = AwsAgent(base_url, token, store)
+    agent = AwsAgent(base_url, store)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
@@ -282,5 +324,11 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    log_file = os.environ.get("ECHELON_LOG_FILE", "").strip()
+    handlers = [logging.FileHandler(log_file, encoding="utf-8")] if log_file else None
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        handlers=handlers,
+    )
     asyncio.run(main())

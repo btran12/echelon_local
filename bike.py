@@ -17,7 +17,6 @@ from protocol import (
     SERVICE_UUID, WRITE_UUID, NOTIFY_UUIDS, init_frames,
     response_for_challenge, activation_command, poll_command, decode_telemetry,
 )
-from power import calculate_echelon_watts
 from storage import WorkoutRecorder, WorkoutStore
 
 POLL_INTERVAL_SECONDS = 2.0
@@ -53,8 +52,8 @@ class BikeService:
     def empty_metrics() -> dict[str, Any]:
         return {
             "timestamp": None, "connected": False, "state": "disconnected",
-            "cadence_rpm": None, "speed_kph_estimate": None, "resistance": None,
-            "distance_km": None, "elapsed_seconds": None, "power_watts": None,
+            "cadence_rpm": None, "resistance": None,
+            "distance_km": None, "elapsed_seconds": None,
             "last_frame_hex": None,
         }
 
@@ -85,14 +84,6 @@ class BikeService:
             "latest": self.latest,
             "workout": self.recorder.summary() if self.recorder else None,
         }
-
-    def estimate_power(self) -> float | None:
-        """Watts implied by the most recent cadence and resistance."""
-        cadence = self.latest.get("cadence_rpm")
-        resistance = self.latest.get("resistance")
-        if cadence is None or resistance is None:
-            return None
-        return calculate_echelon_watts(cadence, resistance)
 
     async def scan(self) -> list[dict[str, Any]]:
         self.state = "scanning"
@@ -227,7 +218,6 @@ class BikeService:
                          else self.state,
                 "last_frame_hex": hex_frame,
             })
-            self.latest["power_watts"] = self.estimate_power()
             if self.latest["state"] == "streaming":
                 self.state = "streaming"
             if self.recorder:

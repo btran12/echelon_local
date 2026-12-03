@@ -27,7 +27,7 @@ jobs:
       - name: Build static dashboard
         env:
           # Optional repo variable (Settings → Secrets and variables → Actions → Variables).
-          # When set, visitors only need to paste the API token.
+          # When set, the built site already points at the API.
           ECHELON_API_URL: ${{ vars.ECHELON_API_URL }}
         run: |
           if [ -n "$ECHELON_API_URL" ]; then

@@ -9,6 +9,9 @@
   const UNITS_KEY = 'echelon.units';
   const THEME_KEY = 'echelon.theme';
   const KM_PER_MILE = 1.609344;
+  // QZ's non-power-based speed relationship (km/h per rpm). The bike reports
+  // neither speed nor power; the browser derives both from raw telemetry.
+  const KMH_PER_RPM = 0.37497622;
 
   const state = {
     status: null,
@@ -67,6 +70,35 @@
   function convertSpeed(kmh) {
     if (kmh === null || kmh === undefined || kmh === '') return null;
     return Number(kmh) * distanceFactor();
+  }
+
+  function estimateSpeedKph(cadence) {
+    if (cadence === null || cadence === undefined || cadence === '') return null;
+    const rpm = Number(cadence);
+    if (!Number.isFinite(rpm)) return null;
+    return Math.round(rpm * KMH_PER_RPM * 100) / 100;
+  }
+
+  // Browser port of power.calculate_echelon_watts. Returns null until the bike
+  // has reported both inputs, and 0 W when the rider is not pedalling.
+  function estimatePowerWatts(cadence, resistance) {
+    if (cadence === null || cadence === undefined || cadence === '' ||
+        resistance === null || resistance === undefined || resistance === '') {
+      return null;
+    }
+    const rpm = Number(cadence);
+    if (!Number.isFinite(rpm)) return null;
+    if (rpm <= 0) return 0;
+    const level = Math.max(1, Math.min(32, Number(resistance)));
+    const magnetic = 0.0022 * Math.exp(0.115 * level) * Math.pow(rpm, 1.85);
+    const drivetrain = 0.25 * rpm;
+    return Math.round((magnetic + drivetrain) * 10) / 10;
+  }
+
+  // Samples from older databases include speed; new ones carry raw cadence.
+  function sampleSpeed(sample) {
+    if (!sample) return null;
+    return sample.speed ?? estimateSpeedKph(sample.cadence);
   }
 
   function fmtDistance(km, digits = 2) {
@@ -299,7 +331,7 @@
   function metricValue(point, metric) {
     if (!point) return null;
     if (metric === 'cadence') return point.cadence ?? null;
-    if (metric === 'speed') return convertSpeed(point.speed);
+    if (metric === 'speed') return convertSpeed(sampleSpeed(point));
     if (metric === 'resistance') return point.resistance ?? null;
     return null;
   }
@@ -386,7 +418,7 @@
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (response.status === 401) {
-      if (window.__ECHELON_CLOUD__) throw new Error('API token rejected. Use Settings to enter a new one.');
+      if (window.__ECHELON_CLOUD__) throw new Error('The API rejected the request. Check the API URL in Settings.');
       const target = `${location.pathname}${location.search}${location.hash}`;
       location.replace(`/login?next=${encodeURIComponent(target)}`);
       throw new Error('Authentication required.');
@@ -768,10 +800,10 @@
     if (!telemetry) return;
     const cadence = telemetry.cadence_rpm;
     const resistance = telemetry.resistance;
-    const speed = telemetry.speed_kph_estimate;
+    const speed = estimateSpeedKph(cadence);
     const distance = telemetry.distance_km;
     const elapsed = telemetry.elapsed_seconds;
-    const power = telemetry.power_watts;
+    const power = estimatePowerWatts(cadence, resistance);
 
     $('#speedUnit').textContent = speedUnit();
     $('#distanceUnit').textContent = distanceUnit();
@@ -813,10 +845,10 @@
     const live = (value) => value === null || value === undefined || Number.isNaN(Number(value));
 
     const elapsed = active ? Number(active.duration_seconds) || 0 : telemetry?.elapsed_seconds;
-    const power = telemetry?.power_watts;
     const cadence = telemetry?.cadence_rpm;
     const resistance = telemetry?.resistance;
-    const speed = telemetry?.speed_kph_estimate;
+    const power = estimatePowerWatts(cadence, resistance);
+    const speed = estimateSpeedKph(cadence);
     const distance = active ? active.distance_km : telemetry?.distance_km;
 
     $('#rideClock').textContent = live(elapsed) ? '0:00' : fmtDuration(elapsed);
@@ -846,9 +878,9 @@
     const stamp = telemetry?.timestamp;
     if (!stamp || stamp === state.rideStamp) return;
     state.rideStamp = stamp;
-    const speed = Number(telemetry.speed_kph_estimate);
-    if (!Number.isFinite(speed)) return;
-    state.rideSpeed.push(speed);
+    const speed = estimateSpeedKph(telemetry?.cadence_rpm);
+    if (speed === null || !Number.isFinite(Number(speed))) return;
+    state.rideSpeed.push(Number(speed));
     const excess = state.rideSpeed.length - RIDE_SPEED_SAMPLES;
     if (excess > 0) state.rideSpeed.splice(0, excess);
   }
@@ -1078,7 +1110,7 @@
         state.livePoints = (data.workout.samples || []).map((sample) => ({
           t: Number(sample.t) || 0,
           cadence: sample.cadence,
-          speed: sample.speed,
+          speed: sampleSpeed(sample),
           resistance: sample.resistance,
           distance: sample.distance,
         }));
@@ -1171,7 +1203,12 @@
       ['Distance', `${fmtDistance(workout.distance_km, 2)} ${distanceUnit()}`],
       ['Avg cadence', workout.avg_cadence === null ? '—' : `${fmtNumber(workout.avg_cadence, 0)} rpm`],
       ['Peak cadence', workout.max_cadence === null ? '—' : `${fmtNumber(workout.max_cadence, 0)} rpm`],
-      ['Avg speed', workout.avg_speed === null ? '—' : `${fmtNumber(convertSpeed(workout.avg_speed), 1)} ${speedUnit()}`],
+      ['Avg speed', (() => {
+        const avgSpeed = workout.avg_speed ?? estimateSpeedKph(workout.avg_cadence);
+        return avgSpeed === null || avgSpeed === undefined
+          ? '—'
+          : `${fmtNumber(convertSpeed(avgSpeed), 1)} ${speedUnit()}`;
+      })()],
       ['Avg resistance', workout.avg_resistance === null ? '—' : fmtNumber(workout.avg_resistance, 0)],
       ['Samples', fmtNumber(workout.sample_count, 0)],
       ['Source', workout.source === 'manual' ? 'Manual' : 'Auto'],
@@ -1278,7 +1315,7 @@
     state.livePoints.push({
       t,
       cadence: telemetry.cadence_rpm,
-      speed: telemetry.speed_kph_estimate,
+      speed: estimateSpeedKph(telemetry.cadence_rpm),
       resistance: telemetry.resistance,
       distance: telemetry.distance_km,
     });
