@@ -191,10 +191,15 @@ Open **Settings** (gear icon in the header) to change, per browser:
 
 The same dialog holds the API URL when the hosted build needs it.
 
-On phones the views become separate pages navigated from a floating,
+On phones and touch-first tablets the views become separate pages navigated from a floating,
 glass-style bar at the bottom. Live, Ride, Train, Trends, and Workouts each deep-link by hash
 (`#live`, `#ride`, `#train`, `#trends`, `#history`), and on wider screens the dashboard keeps the
 single scrolling layout with the top navigation.
+
+The mobile layout triggers on `(max-width: 880px)` **or** on `(pointer: coarse) and
+(hover: none)`, so a tablet in landscape — 1024×768 is wider than the breakpoint — still gets
+the bottom bar and no header instead of the desktop chrome. Devices with a real pointing
+device, including touch laptops with a trackpad, keep the desktop layout.
 
 Phones have **no header**: it costs vertical space and duplicates what the bottom bar does,
 so the bar carries a sixth item, **Settings**. The page uses `env(safe-area-inset-*)` at the

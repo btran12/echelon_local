@@ -742,7 +742,10 @@ h3 { margin: 0; font-size: 1rem; font-weight: 650; }
 .trainer-next { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-top: 10px; }
 .trainer-bars { display: flex; gap: 3px; height: 16px; }
 
-@media (max-width: 880px) {
+/* Phones and any touch-first device — which includes tablets in landscape,
+   where the viewport is wider than 880px but the interaction model is still
+   thumbs on glass. Pointer/hover detect that without guessing at sizes. */
+@media (max-width: 880px), (pointer: coarse) and (hover: none) {
   /* Phones get the bottom navigation only: the header would eat the top of a
      standalone PWA window, and settings moved into the nav. */
   .topbar { display: none; }
