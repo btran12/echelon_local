@@ -40,7 +40,9 @@ jobs:
         run: |
           test -f web/dist/index.html
           test -f web/dist/app.js
-          ls -la web/dist
+          test -f web/dist/webbt/index.html
+          test -f web/dist/webbt/webbt.js
+          ls -la web/dist web/dist/webbt
 
       # Replaces the production branch with the freshly built site, so Pages can
       # serve it with Source = "Deploy from a branch" → production → / (root).

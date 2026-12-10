@@ -1,0 +1,210 @@
+#!/usr/bin/env node
+/*
+ * Headless check of the Web Bluetooth transport.
+ *
+ * Loads web/webbt.js with a fake BluetoothDevice/GATT peripheral, then drives
+ * the same calls the dashboard makes (scan → connect → notifications, plus the
+ * fetch and WebSocket shims). This is what proves the browser build actually
+ * performs the QZ handshake without a bike in range; tests/test_webbt_transport.py
+ * runs it.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const protocol = require('./webbt-protocol.js');
+const storeLib = require('./webbt-store.js');
+
+const CHALLENGE = [0xF0, 0xE0, 0x12, 0x34, 0x56, 0x78, 0x90, 0xAB];
+const TELEMETRY = [0x00, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x00, 0x00, 0x64, 0x00, 0x50, 0x00, 0x00];
+
+const checks = [];
+function check(name, condition, detail) {
+  checks.push({ name, ok: Boolean(condition), detail: condition ? undefined : detail });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const hexOf = (bytes) => protocol.toHex(bytes);
+
+function makePeripheral(onWrite) {
+  const writes = [];
+  const listeners = new Set();
+  let writeCount = 0;
+
+  const characteristic = {
+    properties: { write: true, writeWithoutResponse: true },
+    async startNotifications() { return characteristic; },
+    addEventListener(type, handler) {
+      if (type === 'characteristicvaluechanged') listeners.add(handler);
+    },
+    removeEventListener(type, handler) {
+      if (type === 'characteristicvaluechanged') listeners.delete(handler);
+    },
+    async writeValueWithoutResponse(data) {
+      writes.push(Array.from(data));
+      writeCount += 1;
+      await onWrite(writeCount);
+    },
+    async writeValueWithResponse(data) { writes.push(Array.from(data)); },
+  };
+
+  const service = {
+    async getCharacteristic(uuid) {
+      if (uuid !== protocol.WRITE_UUID && !protocol.NOTIFY_UUIDS.includes(uuid)) {
+        throw new Error(`unexpected characteristic ${uuid}`);
+      }
+      return characteristic;
+    },
+  };
+
+  const server = {
+    connected: true,
+    async getPrimaryService(uuid) {
+      if (uuid !== protocol.SERVICE_UUID) throw new Error(`unexpected service ${uuid}`);
+      return service;
+    },
+    disconnect() { server.connected = false; },
+  };
+
+  const device = {
+    id: 'fake-device-id',
+    name: 'ECH-TEST',
+    gatt: { connect: async () => server },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  function notify(bytes) {
+    const view = new DataView(new Uint8Array(bytes).buffer);
+    listeners.forEach((handler) => handler({ target: { value: view } }));
+  }
+
+  return { device, writes, notify, server };
+}
+
+function installBrowserGlobals(device) {
+  const storage = new Map();
+  const fetchImpl = globalThis.fetch;
+  const dummySocket = function DummySocket() { throw new Error('unexpected native socket'); };
+
+  const fakeWindow = { fetch: fetchImpl, WebSocket: dummySocket };
+  const fakeDocument = {
+    hidden: false,
+    addEventListener() {},
+    getElementById() { return null; },
+    querySelector() { return null; },
+    createElement() { return { click() {}, remove() {}, set href(value) {}, set download(value) {} }; },
+    body: { appendChild() {} },
+  };
+  const fakeNavigator = {
+    bluetooth: {
+      async requestDevice() { return device; },
+      async getDevices() { return [device]; },
+    },
+  };
+  const fakeStorage = {
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key),
+  };
+
+  fakeWindow.EchelonProtocol = protocol;
+  fakeWindow.EchelonStore = storeLib;
+  fakeWindow.navigator = fakeNavigator;
+  fakeWindow.document = fakeDocument;
+  fakeWindow.localStorage = fakeStorage;
+
+  Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: fakeNavigator, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'localStorage', { value: fakeStorage, configurable: true, writable: true });
+
+  const code = fs.readFileSync(path.join(__dirname, 'webbt.js'), 'utf8');
+  // eslint-disable-next-line no-new-func
+  new Function('window', 'document', 'navigator', 'localStorage', code)(
+    fakeWindow, fakeDocument, fakeNavigator, fakeStorage,
+  );
+
+  return fakeWindow;
+}
+
+async function main() {
+  // Node writes console.info to stdout, which would corrupt the JSON result.
+  console.info = (...args) => console.error(...args);
+  console.warn = (...args) => console.error(...args);
+
+  let peripheral;
+  // The bike challenges once the init sequence is done, like a real unit.
+  peripheral = makePeripheral(async (count) => {
+    if (count === 6) peripheral.notify(CHALLENGE);
+  });
+  const fakeWindow = installBrowserGlobals(peripheral.device);
+  const bt = fakeWindow.EchelonWebBT;
+  if (!bt) throw new Error('webbt.js did not expose EchelonWebBT');
+
+  await bt.ready();
+
+  const devices = await bt.scan();
+  check('scan returns the picked device', devices.length === 1 && devices[0].address === 'fake-device-id', devices);
+
+  const socket = new fakeWindow.WebSocket('ws://localhost/ws/telemetry');
+  const messages = [];
+  socket.addEventListener('message', (message) => messages.push(JSON.parse(message.data)));
+  await sleep(20);
+
+  const connected = await bt.connect(devices[0].address, devices[0].name);
+  check('connect reports a live link', connected.connected === true, connected);
+
+  await sleep(1200); // let the 500 ms unlock delay and the init frames finish
+
+  const written = peripheral.writes.map(hexOf);
+  const initFrames = protocol.initFrames().map(hexOf);
+  check('init frames are sent in order', initFrames.every((frame, index) => written[index] === frame), written.slice(0, 8));
+
+  const expectedResponse = hexOf(protocol.responseForChallenge(CHALLENGE));
+  const activation = hexOf(protocol.activationCommand());
+  const responseIndex = written.indexOf(expectedResponse);
+  const activationIndex = written.indexOf(activation);
+  check('challenge response is written', responseIndex !== -1, written);
+  check('activation follows the response', activationIndex > responseIndex, written);
+  check('no duplicate activation frame', written.filter((frame) => frame === activation).length === 1, written);
+
+  const statusAfterConnect = await (await fakeWindow.fetch('/status')).json();
+  check('challenge was observed', statusAfterConnect.unlock_challenge_seen === true, statusAfterConnect);
+
+  peripheral.notify(TELEMETRY);
+  await sleep(80);
+
+  const status = await (await fakeWindow.fetch('/status')).json();
+  check('telemetry is streaming', status.state === 'streaming', status);
+  check('cadence reaches the dashboard', status.latest.cadence_rpm === 80, status.latest);
+  check('distance reaches the dashboard', status.latest.distance_km === 1, status.latest);
+
+  const telemetryMessages = messages.filter((message) => message.type === 'telemetry');
+  check('websocket shim delivers telemetry', telemetryMessages.length > 0
+    && telemetryMessages[telemetryMessages.length - 1].telemetry.cadence_rpm === 80, telemetryMessages.slice(-1));
+
+  const active = await (await fakeWindow.fetch('/api/workout/active')).json();
+  check('pedalling auto-starts a workout', active.active === true, active);
+
+  const workouts = await (await fakeWindow.fetch('/api/workouts?limit=10')).json();
+  check('history endpoint answers', Array.isArray(workouts.workouts), workouts);
+
+  const stats = await (await fakeWindow.fetch('/api/stats?days=7')).json();
+  check('stats endpoint answers', stats.range_days === 7 && Array.isArray(stats.daily), stats);
+
+  const disconnected = await bt.disconnect();
+  check('disconnect clears the link', disconnected.connected === false, disconnected);
+
+  const failures = checks.filter((item) => !item.ok);
+  process.stdout.write(JSON.stringify({ ok: failures.length === 0, checks }, null, 2));
+  if (failures.length) process.exitCode = 1;
+}
+
+main().then(() => {
+  setTimeout(() => process.exit(process.exitCode || 0), 10);
+}, (error) => {
+  process.stdout.write(JSON.stringify({ ok: false, error: String(error && error.stack ? error.stack : error) }));
+  process.exit(1);
+});

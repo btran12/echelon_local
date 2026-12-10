@@ -1,9 +1,18 @@
 """Assemble the GitHub Pages build of the dashboard.
 
 The local dashboard is served by app.py from ``static/``. GitHub Pages is a
-plain static host, so the dashboard needs the AWS transport shim in
-``web/cloud.js`` and relative asset paths. This script copies the shared
-assets into ``web/dist`` without duplicating them in the repository.
+plain static host, so the published tree contains two variants:
+
+``dist/``
+    AWS transport (``web/cloud.js``): the dashboard talks to API Gateway and a
+    BLE agent (``aws_agent.py``) holds the bike connection.
+``dist/webbt/``
+    Web Bluetooth transport (``web/webbt*.js``): the browser holds the bike
+    connection itself, so no agent is needed. Chrome/Edge on Android or a
+    desktop with Bluetooth only.
+
+Both variants reuse the shared assets in ``static/`` instead of duplicating
+them in the repository.
 """
 
 from __future__ import annotations
@@ -22,15 +31,29 @@ DEFAULT_API_URL = "https://z9ngz05zw0.execute-api.us-east-1.amazonaws.com"
 
 STYLES_LINK = '<link rel="stylesheet" href="/static/styles.css">'
 APP_SCRIPT = '<script src="/static/app.js"></script>'
+WEBBT_ASSETS = ("webbt-protocol.js", "webbt-store.js", "webbt.js")
 
 
-def build(out: Path, api_url: str) -> None:
+def _source_index() -> str:
     index = (STATIC / "index.html").read_text(encoding="utf-8")
     if STYLES_LINK not in index or APP_SCRIPT not in index:
         raise SystemExit("static/index.html no longer matches the expected asset tags")
+    return index.replace(STYLES_LINK, '<link rel="stylesheet" href="styles.css">')
 
-    index = index.replace(STYLES_LINK, '<link rel="stylesheet" href="styles.css">')
-    index = index.replace(
+
+def _stamp(index: str, out: Path, names: tuple[str, ...]) -> str:
+    """Version asset URLs so a deploy never pairs a new index with an old script."""
+    digest = hashlib.sha256()
+    for name in names:
+        digest.update((out / name).read_bytes())
+    version = digest.hexdigest()[:10]
+    for name in names:
+        index = index.replace(f'"{name}"', f'"{name}?v={version}"')
+    return index
+
+
+def build_cloud(out: Path, api_url: str) -> None:
+    index = _source_index().replace(
         APP_SCRIPT,
         '<script src="config.js"></script>\n'
         '<script src="cloud.js"></script>\n'
@@ -45,14 +68,7 @@ def build(out: Path, api_url: str) -> None:
         shutil.copyfile(STATIC / name, out / name)
     shutil.copyfile(WEB / "cloud.js", out / "cloud.js")
 
-    # GitHub Pages caches assets for a few minutes; version the URLs so a
-    # deploy never pairs a new index.html with an old script.
-    version = hashlib.sha256(
-        (out / "app.js").read_bytes() + (out / "cloud.js").read_bytes()
-        + (out / "styles.css").read_bytes()
-    ).hexdigest()[:10]
-    for name in ("styles.css", "app.js", "cloud.js"):
-        index = index.replace(f'"{name}"', f'"{name}?v={version}"')
+    index = _stamp(index, out, ("app.js", "cloud.js", "styles.css"))
     (out / "index.html").write_text(index, encoding="utf-8")
 
     (out / "config.js").write_text(
@@ -61,7 +77,30 @@ def build(out: Path, api_url: str) -> None:
         encoding="utf-8",
     )
     (out / ".nojekyll").write_text("", encoding="utf-8")
-    print(f"wrote {out}")
+
+
+def build_webbt(out: Path) -> None:
+    """Web Bluetooth variant: same dashboard, BLE handled by the browser."""
+    index = _source_index().replace(
+        APP_SCRIPT,
+        "".join(f'<script src="{name}"></script>\n' for name in WEBBT_ASSETS)
+        + '<script src="app.js"></script>',
+    )
+
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ("styles.css", "app.js"):
+        shutil.copyfile(STATIC / name, out / name)
+    for name in WEBBT_ASSETS:
+        shutil.copyfile(WEB / name, out / name)
+
+    index = _stamp(index, out, ("app.js", "styles.css", *WEBBT_ASSETS))
+    (out / "index.html").write_text(index, encoding="utf-8")
+
+
+def build(out: Path, api_url: str) -> None:
+    build_cloud(out, api_url)
+    build_webbt(out / "webbt")
+    print(f"wrote {out} and {out / 'webbt'}")
 
 
 def main() -> None:

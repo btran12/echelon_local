@@ -304,6 +304,84 @@ commands in DynamoDB and the agent executes them about a second later.
 See `cloudformation/README.md` for the full deploy steps, API reference, CORS lockdown,
 and data model.
 
+The published site also contains a second build at `https://YOUR_USER.github.io/YOUR_REPO/webbt/`
+that needs no agent at all — see below.
+
+## Run in the browser (Web Bluetooth, no agent)
+
+The `webbt` build runs the bike connection **inside the browser**, using the Web
+Bluetooth API. Nothing else has to be running: no Python process, no AWS agent, no
+machine next to the bike beyond the phone or laptop you are holding.
+
+The dashboard is unchanged — `web/webbt-protocol.js` is a port of `protocol.py` and
+`web/webbt-store.js` is a port of `storage.py`, and `web/webbt.js` implements the same
+`/status`, `/scan`, `/connect`, `/api/*` and `/ws/telemetry` surface as `app.py`, so
+`static/app.js` runs as-is.
+
+### Use it
+
+Open the Web Bluetooth build in a supported browser:
+
+```text
+https://YOUR_USER.github.io/YOUR_REPO/webbt/
+```
+
+Windows/macOS/Linux with a Bluetooth adapter:
+
+```powershell
+python web/build.py
+python -m http.server 8080 --directory web/dist/webbt
+```
+
+Then open http://localhost:8080. `localhost` counts as a secure context, so Web
+Bluetooth is allowed there without HTTPS.
+
+On an Android phone, either load the GitHub Pages URL, or test against the desktop
+build without deploying:
+
+```powershell
+adb reverse tcp:8080 tcp:8080
+```
+
+and open `http://localhost:8080` on the phone.
+
+Click **Scan**; the browser's own Bluetooth picker opens, choose the device named
+`ECH…`, then **Connect**. From there the flow is identical: init frames, the `F0 E0`
+challenge and response, activation, the 2-second keepalive, and automatic workout
+tracking.
+
+### Limits you cannot code around
+
+- **Browser support.** Web Bluetooth exists in Chrome and Edge on Android and desktops.
+  It is not implemented in Firefox, Samsung Internet, or *any* iOS browser (Safari,
+  Chrome and Edge on iOS are all WebKit). An iPhone can only use the agent builds.
+- **The tab must stay open and awake.** There is no background BLE. Locking the screen
+  or switching tabs gets the keepalive poll throttled and the bike drops the link, so
+  keep this tab in the foreground for the ride. The dashboard logs a warning whenever
+  the page is hidden mid-ride.
+- **The browser picker replaces the scan.** Web Bluetooth exposes no RSSI or
+  nearby-device list, so the device `<select>` is filled with the one device you chose.
+  Chrome remembers the permission and the previous device, so a later **Connect** does
+  not need the picker again.
+- **History lives in this browser.** Workouts are stored in IndexedDB (`echelon-webbt`)
+  rather than `data/echelon.db`, so they are per-browser and per-device. Clearing site
+  data deletes them. The Trends, Workouts and CSV export views work exactly as in the
+  other builds, but they read that local database.
+- **One BLE client at a time.** Close the official Echelon app, and do not run the
+  Python agent against the same bike simultaneously.
+
+### Keeping the ports honest
+
+`web/webbt-protocol.js` and `web/webbt-store.js` are maintained by hand alongside
+`protocol.py` and `storage.py`, so a silent divergence would be easy. Two tests keep
+them in step — both skip when Node.js is missing:
+
+- `tests/test_webbt_parity.py` drives both implementations with the same challenges,
+  frames and telemetry and compares bytes, the recorded workout summary, stats, the
+  workout list and the CSV export.
+- `tests/test_webbt_transport.py` loads `web/webbt.js` with a fake GATT peripheral and
+  asserts the handshake, telemetry decoding, the fetch shim and the WebSocket shim.
+
 ## Security
 
 The local API binds to `127.0.0.1` by default. When bound to `0.0.0.0` it requires the PIN
