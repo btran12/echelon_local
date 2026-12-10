@@ -154,7 +154,7 @@ Other details:
 
 ## Dashboard and workout history
 
-The browser dashboard has four views:
+The browser dashboard has five views:
 
 - **Live** — just the live metrics (cadence, resistance, estimated speed, distance, elapsed
   time, estimated power) and the session chart. The tracking badge and Start/Stop workout
@@ -162,15 +162,20 @@ The browser dashboard has four views:
 - **Ride** — a metrics-only screen for the bike: elapsed timer, a power gauge that fills from
   0 to 400 W, cadence, resistance, speed, and distance below it, and a small live speed
   chart at the bottom (rolling window of recent samples). It replaces the rest of the
-  dashboard while open, so nothing but numbers is on screen.
+  dashboard while open, so nothing but numbers is on screen. The timer and distance follow
+  the tracked workout, so they stop when you stop recording rather than showing the bike's
+  own session counter.
+- **Train** — interval plans with spoken resistance/cadence coaching. See
+  [Workout trainer](#workout-trainer).
 - **Trends** — the daily goal ring and today's totals, then minutes, distance, or average
   cadence per day over 7/14/30/90 days, plus weekly totals, current streak, all-time
   distance, and best ride.
 - **Workouts** — every saved session with duration, distance, cadence, resistance, and a
   per-workout chart. Rows can be deleted, and all summaries export to CSV.
 
-Bike connection controls and the BLE connection log live in **Settings** (gear icon), next
-to the display preferences and, in the hosted build, the API credentials.
+Bike connection controls and the BLE connection log live in **Settings** (gear icon on
+desktop, the last item in the bottom bar on phones), next to the display preferences and, in
+the hosted build, the API credentials.
 
 A daily minutes goal (stored in the browser) drives the progress ring. The goal is a
 display preference only; it is not written to the database.
@@ -186,10 +191,33 @@ Open **Settings** (gear icon in the header) to change, per browser:
 
 The same dialog holds the API URL when the hosted build needs it.
 
-On phones the three views become separate pages navigated from a floating,
-glass-style bar at the bottom. Live, Trends, and Workouts each deep-link by hash
-(`#live`, `#trends`, `#history`), and on wider screens the dashboard keeps the
+On phones the views become separate pages navigated from a floating,
+glass-style bar at the bottom. Live, Ride, Train, Trends, and Workouts each deep-link by hash
+(`#live`, `#ride`, `#train`, `#trends`, `#history`), and on wider screens the dashboard keeps the
 single scrolling layout with the top navigation.
+
+Phones have **no header**: it costs vertical space and duplicates what the bottom bar does,
+so the bar carries a sixth item, **Settings**. The page uses `env(safe-area-inset-*)` at the
+top and bottom so it still sits correctly in a standalone app window or under a notch.
+
+### Install as an app (PWA)
+
+Every build ships a web app manifest and a service worker, so the dashboard installs and runs
+standalone:
+
+- **Chrome/Edge (Android and desktop)** — the install icon in the address bar, or
+  **Install app** from the browser menu.
+- **iOS Safari** — Share → **Add to Home Screen** (uses `icons/apple-touch-icon.png`).
+- **Local `python app.py`** — also installable: `/manifest.webmanifest`, `/sw.js` and
+  `/icons/*` are served at the root specifically so the app gets site scope rather than
+  `/static/` scope.
+
+The offline behaviour is deliberately thin. The service worker caches the page shell so an
+installed app opens and can say it is offline, but every request is **network-first** and
+`/api/*`, `/ws/*`, `/status`, `/events`, non-GET and cross-origin requests are never touched.
+Live data and bike telemetry are never served from a cache, and a deploy can never leave you
+running a stale `app.js`. Redirects are not cached either, so the PIN gate's login page can
+never be stored under the dashboard URL.
 
 History is stored in kilometres, so switching units never rewrites data; only the display
 changes. CSV export keeps `distance_km` and `avg_speed` (km/h) columns.
@@ -234,6 +262,45 @@ your own timezone.
 
 The dashboard can deep-link directly to a session, e.g.
 `http://127.0.0.1:8000/?workout=12`.
+
+## Workout trainer
+
+The **Train** tab (`#train`) builds an interval plan from a goal and a length, then coaches
+you through it: what resistance to hold, what cadence to keep, and when to recover. It
+works in every build — the browser/Web Bluetooth build, the AWS build, and `python app.py`.
+
+- **Goals** — Endurance (long steady blocks), HIIT (short hard efforts), Tempo (sustained
+  hard-but-controlled), Climb (big resistance, low cadence) and Recovery (gentle spinning).
+- **Lengths** — 10, 15, 20, 30, 45 or 60 minutes.
+- **Framing** — every plan opens with a warm-up and closes with a cool-down, and the work
+  blocks alternate with rest blocks sized to the goal (30 s/45 s for HIIT, 5 min/1 min for
+  endurance). The last block is trimmed so the plan lands exactly on the length you picked.
+- **Targets** — the live card shows the target resistance and cadence for the current block
+  next to what the bike is actually reporting, coloured green when you are on target and
+  amber when you drift. It also shows the time left in the block, what is coming next, and
+  a plan map.
+- **Controls** — Pause, Skip block, End plan. Starting a plan also starts workout recording,
+  so the session lands in your history and trends like any other ride.
+- **Voice** — cue phrases are spoken at each block change, ten seconds before a hard block,
+  and halfway through long blocks.
+
+### Voice
+
+Speech uses [Kokoro TTS](https://github.com/hexgrad/kokoro) (`kokoro-js`) running locally in
+the browser. The model is fetched once from a CDN (~80 MB, `q8`) and cached by the browser,
+so only the first plan of a session pays that cost. Cue phrases are a small closed set, so
+they are synthesised once up front and replayed from memory afterwards.
+
+If the model cannot load — offline, blocked CDN, very old device — the trainer falls back to
+the built-in `speechSynthesis` voice and says so in the header (`Voice: browser speech`).
+**Mute** silences both; the choice is remembered per browser. The import, model load and
+synthesis each have timeouts so a stalled network cannot leave the trainer without a voice.
+
+### What the trainer does not do
+
+It coaches, it does not control the bike. The dashboard never sends resistance commands (see
+the compatibility notes at the top), so you set the level yourself — on the bike, in the
+official app, or through QZ — while the trainer tells you where it should be.
 
 ## Metrics / parser limitations
 
@@ -354,8 +421,9 @@ adb reverse tcp:8080 tcp:8080
 
 and open `http://localhost:8080` on the phone.
 
-Click **Scan**; the browser's own Bluetooth picker opens, choose the device named
-`ECH…`, then **Connect**. From there the flow is identical: init frames, the `F0 E0`
+Click **Scan**; the browser's Bluetooth picker opens already filtered to Echelon devices — names
+starting with `ECH`, or anything advertising the bike's `0bf669f0-…` service. Choose your bike,
+then **Connect**. From there the flow is identical: init frames, the `F0 E0`
 challenge and response, activation, the 2-second keepalive, and automatic workout
 tracking.
 
@@ -370,6 +438,9 @@ tracking.
   the page is hidden mid-ride.
 - **The browser picker replaces the scan.** Web Bluetooth exposes no RSSI or
   nearby-device list, so the device `<select>` is filled with the one device you chose.
+  The picker itself is filtered to `ECH…` names and the Echelon advertised service, so
+  headphones and watches no longer show up. If it lists nothing, wake the bike (a turn of
+  the pedals) and scan again.
   Chrome remembers the permission and the previous device, so a later **Connect** does
   not need the picker again.
 - **History lives in this browser.** Workouts are stored in IndexedDB (`echelon-webbt`)

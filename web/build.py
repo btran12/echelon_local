@@ -31,14 +31,28 @@ DEFAULT_API_URL = "https://z9ngz05zw0.execute-api.us-east-1.amazonaws.com"
 
 STYLES_LINK = '<link rel="stylesheet" href="/static/styles.css">'
 APP_SCRIPT = '<script src="/static/app.js"></script>'
+TRAINER_SCRIPT = '<script src="/static/trainer.js"></script>'
+PWA_SCRIPT = '<script src="/static/pwa.js"></script>'
+SHARED_ASSETS = ("styles.css", "pwa.js", "trainer.js", "app.js")
+PWA_ASSETS = ("manifest.webmanifest", "sw.js")
 WEBBT_ASSETS = ("webbt-protocol.js", "webbt-store.js", "webbt.js")
 
 
 def _source_index() -> str:
     index = (STATIC / "index.html").read_text(encoding="utf-8")
-    if STYLES_LINK not in index or APP_SCRIPT not in index:
+    if any(tag not in index for tag in (STYLES_LINK, APP_SCRIPT, TRAINER_SCRIPT, PWA_SCRIPT)):
         raise SystemExit("static/index.html no longer matches the expected asset tags")
-    return index.replace(STYLES_LINK, '<link rel="stylesheet" href="styles.css">')
+    return (
+        index.replace(STYLES_LINK, '<link rel="stylesheet" href="styles.css">')
+        .replace(TRAINER_SCRIPT, '<script src="trainer.js"></script>')
+        .replace(PWA_SCRIPT, '<script src="pwa.js"></script>')
+    )
+
+
+def _copy_shared(out: Path) -> None:
+    for name in (*SHARED_ASSETS, *PWA_ASSETS):
+        shutil.copyfile(STATIC / name, out / name)
+    shutil.copytree(STATIC / "icons", out / "icons", dirs_exist_ok=True)
 
 
 def _stamp(index: str, out: Path, names: tuple[str, ...]) -> str:
@@ -64,11 +78,10 @@ def build_cloud(out: Path, api_url: str) -> None:
     # Drop assets from earlier builds that are no longer produced.
     for stale in ("ble.js", "login.html", "frame.html"):
         (out / stale).unlink(missing_ok=True)
-    for name in ("styles.css", "app.js"):
-        shutil.copyfile(STATIC / name, out / name)
+    _copy_shared(out)
     shutil.copyfile(WEB / "cloud.js", out / "cloud.js")
 
-    index = _stamp(index, out, ("app.js", "cloud.js", "styles.css"))
+    index = _stamp(index, out, (*SHARED_ASSETS, "cloud.js"))
     (out / "index.html").write_text(index, encoding="utf-8")
 
     (out / "config.js").write_text(
@@ -87,12 +100,11 @@ def build_webbt(out: Path) -> None:
     )
 
     out.mkdir(parents=True, exist_ok=True)
-    for name in ("styles.css", "app.js"):
-        shutil.copyfile(STATIC / name, out / name)
+    _copy_shared(out)
     for name in WEBBT_ASSETS:
         shutil.copyfile(WEB / name, out / name)
 
-    index = _stamp(index, out, ("app.js", "styles.css", *WEBBT_ASSETS))
+    index = _stamp(index, out, (*SHARED_ASSETS, *WEBBT_ASSETS))
     (out / "index.html").write_text(index, encoding="utf-8")
 
 

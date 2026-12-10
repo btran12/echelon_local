@@ -21,6 +21,9 @@
   // The bike advertises 0bf669f0-…, while the GATT service is 0bf669f1-…;
   // only the leading part is shared, so filter on the prefix.
   const ADVERTISED_UUID_PREFIX = '0bf669f';
+  // Same base UUID as the service, with the 0bf669f0-… advertised form. Used as
+  // a device filter so the picker only offers Echelon bikes.
+  const ADVERTISED_SERVICE_UUID = '0bf669f0-45f2-11e7-9598-0800200c9a66';
 
   function toHex(bytes) {
     return bytes.map((byte) => (byte & 0xFF).toString(16).padStart(2, '0')).join(' ');
@@ -98,6 +101,7 @@
     WRITE_UUID,
     NOTIFY_UUIDS,
     ADVERTISED_UUID_PREFIX,
+    ADVERTISED_SERVICE_UUID,
     toHex,
     decimalPrefix,
     responseForChallenge,

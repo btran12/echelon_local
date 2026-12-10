@@ -2,10 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Echelon Ride · Local Dashboard</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23b9f227'/%3E%3Cpath d='M20 18h26v8H30v6h14v8H30v6h16v8H20z' fill='%23080b12'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#ffffff">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Echelon">
+<title>Echelon Ride</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23f97316'/%3E%3Cpath d='M20 18h26v8H30v6h14v8H30v6h16v8H20z' fill='%23080b12'/%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="/static/styles.css">
 <script>
   try {
@@ -14,8 +21,9 @@
     }
     document.documentElement.dataset.page =
       location.hash === '#ride' ? 'ride'
-        : location.hash === '#trends' ? 'trends'
-          : location.hash === '#history' ? 'workouts' : 'live';
+        : location.hash === '#train' ? 'train'
+          : location.hash === '#trends' ? 'trends'
+            : location.hash === '#history' ? 'workouts' : 'live';
   } catch (error) { /* localStorage may be unavailable */ }
 </script>
 </head>
@@ -37,6 +45,7 @@
   <nav class="mainnav" aria-label="Sections">
     <a href="#live" data-page="live">Live</a>
     <a href="#ride" data-page="ride">Ride</a>
+    <a href="#train" data-page="train">Train</a>
     <a href="#trends" data-page="trends">Trends</a>
     <a href="#history" data-page="workouts">Workouts</a>
   </nav>
@@ -161,6 +170,81 @@
       </div>
       <div class="ride-chart">
         <canvas id="rideChart" aria-label="Recent speed"></canvas>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="train" data-page="train" aria-label="Workout trainer">
+    <div class="section-head">
+      <div>
+        <p class="eyebrow">Coach</p>
+        <h2>Workout trainer</h2>
+        <p class="section-sub">Pick a goal and a length. The trainer calls out the resistance and cadence to hold, and tells you when to rest.</p>
+      </div>
+      <div class="section-tools">
+        <span class="hint" id="trainerVoice">Voice: ready</span>
+        <button class="btn ghost tiny" id="trainerMute" type="button" aria-pressed="false">Mute</button>
+      </div>
+    </div>
+
+    <div class="card trainer-setup" id="trainerSetup">
+      <div class="card-head">
+        <div>
+          <h3>Your plan</h3>
+          <span class="hint" id="trainerSummary">30 min</span>
+        </div>
+      </div>
+      <div class="trainer-preview" id="trainerPreview" aria-hidden="true"></div>
+      <p class="trainer-blurb" id="trainerBlurb"></p>
+      <p class="trainer-label">Purpose</p>
+      <div class="segmented" id="trainerGoals" role="group" aria-label="Purpose"></div>
+      <p class="trainer-label">How long</p>
+      <div class="segmented" id="trainerDuration" role="group" aria-label="Length"></div>
+      <div class="trainer-actions">
+        <button class="btn primary" id="trainerStart" type="button">Start plan</button>
+        <span class="hint" id="trainerHint">Connect the bike first, then start. Targets are read against the bike's own numbers.</span>
+      </div>
+    </div>
+
+    <div class="trainer-session" id="trainerSession" hidden>
+      <div class="card trainer-now">
+        <div class="card-head">
+          <span class="badge recording" id="trainerPhase">Warm up</span>
+          <span class="hint" id="trainerClock">0:00 / 0:00</span>
+        </div>
+        <div class="trainer-targets">
+          <div class="trainer-target">
+            <span class="trainer-target-value" id="trainerTargetResistance">—</span>
+            <span class="trainer-target-label">resistance</span>
+            <span class="trainer-actual" id="trainerActualResistance">now —</span>
+          </div>
+          <div class="trainer-target">
+            <span class="trainer-target-value" id="trainerTargetCadence">—</span>
+            <span class="trainer-target-label">cadence rpm</span>
+            <span class="trainer-actual" id="trainerActualCadence">now —</span>
+          </div>
+        </div>
+        <div class="trainer-progress" id="trainerProgress" role="progressbar" aria-label="Plan progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span id="trainerProgressFill"></span>
+        </div>
+        <div class="trainer-next">
+          <span class="hint" id="trainerRemaining">—</span>
+          <span class="hint" id="trainerNext">—</span>
+        </div>
+        <div class="trainer-actions">
+          <button class="btn ghost" id="trainerPause" type="button">Pause</button>
+          <button class="btn ghost" id="trainerSkip" type="button">Skip block</button>
+          <button class="btn danger" id="trainerStop" type="button">End plan</button>
+        </div>
+      </div>
+      <div class="card trainer-timeline">
+        <div class="card-head">
+          <div>
+            <h3>Plan map</h3>
+            <span class="hint">Each bar is one block; the bright one is now.</span>
+          </div>
+        </div>
+        <div class="trainer-bars" id="trainerBars"></div>
       </div>
     </div>
   </section>
@@ -423,6 +507,10 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 18a8.5 8.5 0 1 1 15 0"/><path d="M12 18V9"/><circle cx="12" cy="18" r="1.6"/></svg>
     <span>Ride</span>
   </a>
+  <a href="#train" data-page="train">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v3.5M8 7h8l-1.4 6h-5.2z"/><path d="M12 13v4.5M8.5 20h7"/></svg>
+    <span>Train</span>
+  </a>
   <a href="#trends" data-page="trends">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20v-6M12 20V5M19 20v-9"/></svg>
     <span>Trends</span>
@@ -431,8 +519,14 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg>
     <span>Workouts</span>
   </a>
+  <button type="button" id="navSettingsBtn" aria-label="Settings">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    <span>Settings</span>
+  </button>
 </nav>
 
+<script src="/static/pwa.js"></script>
+<script src="/static/trainer.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

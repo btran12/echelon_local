@@ -255,23 +255,28 @@
     logEvent('Opening the browser Bluetooth picker…');
     let device;
     try {
-      // The bike advertises 0bf669f0-…, not the 0bf669f1-… service we connect
-      // to, so a service filter would hide it. Show everything and let the
-      // rider pick the device named ECH….
+      // Only offer Echelon bikes: by advertised name, or by the service the
+      // bike advertises (0bf669f0-…). The GATT service we connect to is
+      // 0bf669f1-…, so it stays in optionalServices rather than the filter.
       device = await navigator.bluetooth.requestDevice({
-        acceptAllDevices: true,
+        filters: [
+          { namePrefix: 'ECH' },
+          { services: [P.ADVERTISED_SERVICE_UUID] },
+        ],
         optionalServices: [P.SERVICE_UUID],
       });
     } catch (error) {
       if (!bike.connected) bike.state = 'disconnected';
-      if (isPickerCancel(error)) throw new Error('Scan cancelled.');
+      if (isPickerCancel(error)) {
+        throw new Error('Scan cancelled. If the picker listed nothing, wake the bike (a turn of the pedals) and scan again.');
+      }
       throw error;
     }
     pendingDevice = device;
     knownDevices.set(device.id, device);
     if (!bike.connected) bike.state = 'disconnected';
     const name = device.name || '(unnamed Echelon device)';
-    logEvent(`Selected ${name}. Web Bluetooth exposes no RSSI or nearby-device list, so the browser picker replaces the agent's scan.`);
+    logEvent(`Selected ${name}. The picker is filtered to Echelon devices; Web Bluetooth exposes no RSSI or device list.`);
     return [{ name, address: device.id, rssi: null, service_uuids: [] }];
   }
 

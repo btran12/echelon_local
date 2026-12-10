@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from auth import AuthManager, load_or_create_pin, safe_next
@@ -66,13 +66,16 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Echelon Local Telemetry", version="0.2.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+# The manifest and service worker must live at the root so the installed app
+# gets the site scope rather than /static/.
+app.mount("/icons", StaticFiles(directory=BASE_DIR / "static" / "icons"), name="icons")
 
-PUBLIC_PATHS = {"/login", "/logout", "/health", "/favicon.ico"}
+PUBLIC_PATHS = {"/login", "/logout", "/health", "/favicon.ico", "/manifest.webmanifest", "/sw.js"}
 API_PATHS = {"/status", "/events", "/scan", "/connect", "/disconnect"}
 
 
 def is_public_path(path: str) -> bool:
-    return path in PUBLIC_PATHS or path.startswith("/static/")
+    return path in PUBLIC_PATHS or path.startswith("/static/") or path.startswith("/icons/")
 
 
 def wants_json(request: Request) -> bool:
@@ -166,6 +169,21 @@ async def index():
 @app.get("/health")
 async def health():
     return {"ok": True, "service": "echelon-local"}
+
+@app.get("/manifest.webmanifest")
+async def manifest():
+    return FileResponse(
+        BASE_DIR / "static" / "manifest.webmanifest",
+        media_type="application/manifest+json",
+    )
+
+@app.get("/sw.js")
+async def service_worker():
+    return FileResponse(
+        BASE_DIR / "static" / "sw.js",
+        media_type="text/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 @app.get("/status")
 async def status():

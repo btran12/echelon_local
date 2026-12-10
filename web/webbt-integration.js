@@ -111,6 +111,7 @@ function installBrowserGlobals(devices) {
   const fetchImpl = globalThis.fetch;
   const dummySocket = function DummySocket() { throw new Error('unexpected native socket'); };
   let picked = 0;
+  const requestOptions = [];
 
   const fakeWindow = { fetch: fetchImpl, WebSocket: dummySocket };
   const fakeDocument = {
@@ -123,7 +124,10 @@ function installBrowserGlobals(devices) {
   };
   const fakeNavigator = {
     bluetooth: {
-      async requestDevice() { return devices[picked++]; },
+      async requestDevice(options) {
+        requestOptions.push(options);
+        return devices[picked++];
+      },
       async getDevices() { return devices; },
     },
   };
@@ -138,6 +142,7 @@ function installBrowserGlobals(devices) {
   fakeWindow.navigator = fakeNavigator;
   fakeWindow.document = fakeDocument;
   fakeWindow.localStorage = fakeStorage;
+  fakeWindow.__requestOptions = requestOptions;
 
   Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true, writable: true });
   Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true, writable: true });
@@ -175,6 +180,18 @@ async function main() {
 
   const devices = await bt.scan();
   check('scan returns the picked device', devices.length === 1 && devices[0].address === 'fake-device-id', devices);
+
+  const scanOptions = fakeWindow.__requestOptions[0] || {};
+  check('the picker only offers Echelon devices',
+    Array.isArray(scanOptions.filters)
+      && scanOptions.filters.some((filter) => filter.namePrefix === 'ECH')
+      && scanOptions.acceptAllDevices !== true, scanOptions);
+  check('the picker falls back to the advertised service',
+    scanOptions.filters.some((filter) => Array.isArray(filter.services)
+      && filter.services.includes(protocol.ADVERTISED_SERVICE_UUID)), scanOptions.filters);
+  check('the connected service is still granted',
+    Array.isArray(scanOptions.optionalServices)
+      && scanOptions.optionalServices.includes(protocol.SERVICE_UUID), scanOptions.optionalServices);
 
   const socket = new fakeWindow.WebSocket('ws://localhost/ws/telemetry');
   const messages = [];

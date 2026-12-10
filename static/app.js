@@ -39,7 +39,7 @@
   };
 
   const METRICS = {
-    cadence: { label: 'Cadence', short: 'Avg cadence', unit: 'rpm', color: '#b9f227', minMax: 80 },
+    cadence: { label: 'Cadence', short: 'Avg cadence', unit: 'rpm', color: '#f97316', minMax: 80 },
     speed: { label: 'Speed', short: 'Avg speed', unit: 'mph', color: '#0e7490', minMax: 25 },
     resistance: { label: 'Resistance', short: 'Avg resistance', unit: 'level', color: '#8b93ff', minMax: 20 },
   };
@@ -107,7 +107,7 @@
 
   function chartColor(metric) {
     const value = getComputedStyle(document.documentElement).getPropertyValue(`--chart-${metric}`);
-    return value.trim() || '#15803d';
+    return value.trim() || '#c2410c';
   }
 
   function chartTheme() {
@@ -125,6 +125,8 @@
 
   function applyTheme() {
     document.documentElement.dataset.theme = state.theme;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', state.theme === 'dark' ? '#0f1115' : '#ffffff');
     syncThemeControls();
   }
 
@@ -148,7 +150,7 @@
   }
 
   // ------------------------------------------------------------------ pages
-  const PAGE_HASHES = { '#live': 'live', '#ride': 'ride', '#trends': 'trends', '#history': 'workouts' };
+  const PAGE_HASHES = { '#live': 'live', '#ride': 'ride', '#train': 'train', '#trends': 'trends', '#history': 'workouts' };
 
   function currentPage() {
     return PAGE_HASHES[location.hash] || 'live';
@@ -207,6 +209,13 @@
   }
 
   window.EchelonSettings = { open: openSettings, close: closeSettings };
+
+  // The trainer starts/stops workout recording through the same calls the buttons use.
+  window.EchelonRide = {
+    startWorkout,
+    stopWorkout,
+    isConnected: () => Boolean(state.status && state.status.connected),
+  };
 
   // ---------------------------------------------------------------- utilities
   function clampGoal(value) {
@@ -797,6 +806,7 @@
   function renderLive(telemetry) {
     if (telemetry) state.telemetry = telemetry;
     renderRide();
+    if (window.EchelonTrainer) window.EchelonTrainer.updateTelemetry(state.telemetry);
     if (!telemetry) return;
     const cadence = telemetry.cadence_rpm;
     const resistance = telemetry.resistance;
@@ -1490,6 +1500,9 @@
 
     const settingsButton = $('#settingsBtn');
     if (settingsButton) settingsButton.addEventListener('click', () => openSettings(''));
+    // Phones have no header, so Settings lives in the bottom navigation.
+    const navSettingsButton = $('#navSettingsBtn');
+    if (navSettingsButton) navSettingsButton.addEventListener('click', () => openSettings(''));
     const settingsDialog = $('#settingsDialog');
     if (settingsDialog) {
       const close = () => closeSettings();
