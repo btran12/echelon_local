@@ -30,8 +30,10 @@ const hexOf = (bytes) => protocol.toHex(bytes);
 function makePeripheral(onWrite) {
   const writes = [];
   const modes = [];
+  const overlaps = [];
   const listeners = new Set();
   let writeCount = 0;
+  let inFlight = false;
 
   const characteristic = {
     properties: { write: true, writeWithoutResponse: true },
@@ -50,11 +52,23 @@ function makePeripheral(onWrite) {
     },
   };
 
+  // A real write-with-response is an ATT round trip, which on Android is
+  // routinely slower than the client's 80 ms minimum init gap. Model that so a
+  // client that fires a second GATT operation is caught, not flattered.
+  const WRITE_LATENCY_MS = 120;
+
   async function record(data, mode) {
-    writes.push(Array.from(data));
-    modes.push(mode);
-    writeCount += 1;
-    await onWrite(writeCount);
+    if (inFlight) overlaps.push(hexOf(Array.from(data)));
+    inFlight = true;
+    try {
+      await sleep(WRITE_LATENCY_MS);
+      writes.push(Array.from(data));
+      modes.push(mode);
+      writeCount += 1;
+      await onWrite(writeCount);
+    } finally {
+      inFlight = false;
+    }
   }
 
   const service = {
@@ -89,7 +103,7 @@ function makePeripheral(onWrite) {
     listeners.forEach((handler) => handler({ target }));
   }
 
-  return { device, writes, modes, notify, server };
+  return { device, writes, modes, overlaps, notify, server };
 }
 
 function installBrowserGlobals(devices) {
@@ -145,9 +159,10 @@ async function main() {
   console.warn = (...args) => console.error(...args);
 
   let peripheral;
-  // The bike challenges once the init sequence is done, like a real unit.
+  // The bike challenges early, while init frames are still going out, which is
+  // exactly when the unlock response used to collide with the init write queue.
   peripheral = makePeripheral(async (count) => {
-    if (count === 6) peripheral.notify(CHALLENGE);
+    if (count === 2) peripheral.notify(CHALLENGE);
   });
   const silent = makePeripheral(async () => { /* never challenges */ });
   silent.device.id = 'fake-device-id-2';
@@ -169,12 +184,16 @@ async function main() {
   const connected = await bt.connect(devices[0].address, devices[0].name);
   check('connect reports a live link', connected.connected === true, connected);
 
-  await sleep(1200); // let the 500 ms unlock delay and the init frames finish
+  await sleep(1600); // let the 500 ms unlock delay and the remaining init frames finish
 
   const written = peripheral.writes.map(hexOf);
   const initFrames = protocol.initFrames().map(hexOf);
-  check('init frames are sent in order', initFrames.every((frame, index) => written[index] === frame), written.slice(0, 8));
+  const initWritten = written.filter((frame) => initFrames.includes(frame));
+  check('init frames are sent in order', initWritten.length === initFrames.length
+    && initFrames.every((frame, index) => initWritten[index] === frame), written);
+  check('init starts before anything else', written[0] === initFrames[0], written.slice(0, 4));
   check('writes use QZ write-with-response', peripheral.modes.every((mode) => mode === 'with'), peripheral.modes);
+  check('no two GATT writes overlap', peripheral.overlaps.length === 0, peripheral.overlaps);
 
   const expectedResponse = hexOf(protocol.responseForChallenge(CHALLENGE));
   const activation = hexOf(protocol.activationCommand());
@@ -215,10 +234,11 @@ async function main() {
   // fallback activation frame, which is what this client relied on before.
   const quietDevices = await bt.scan();
   await bt.connect(quietDevices[0].address, quietDevices[0].name);
-  await sleep(2400); // six paced init steps, up to 300 ms each
+  await sleep(400);
   const quietWrites = silent.writes.map(hexOf);
+  const quietInit = quietWrites.filter((frame) => initFrames.includes(frame));
   check('quiet bike gets all six init frames',
-    initFrames.every((frame, index) => quietWrites[index] === frame), quietWrites);
+    quietInit.length === initFrames.length && initFrames.every((frame, index) => quietInit[index] === frame), quietWrites);
   check('quiet bike gets the fallback activation',
     quietWrites[6] === hexOf(protocol.activationCommand()), quietWrites);
   const quietStatus = await (await fakeWindow.fetch('/status')).json();

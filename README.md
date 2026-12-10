@@ -323,7 +323,9 @@ init sequence waits up to 300 ms for the bike to answer before sending the next 
 direct unlock that produces no post-unlock traffic within 2.5 s is abandoned so the next
 challenge can be answered. Chrome resolves a write-without-response as soon as it queues the
 packet, so a fixed delay is not a reliable pace — a bike that is still locked only streams
-the `F0 D2` resistance frame.
+the `F0 D2` resistance frame. Every write is also serialised through one queue: Chrome
+rejects a second operation with `GATT operation already in progress` instead of waiting, and
+the init loop, the unlock response and the 2 s keepalive all write on their own schedule.
 
 ### Use it
 
@@ -420,6 +422,9 @@ before using this beyond a personal setup.
   - After the activation you should see `F0 A5 01 0E A4` and then 13-byte `F0 D1` frames.
     The client logs `Echelon direct unlock confirmed by post-unlock traffic.` when that
     happens, and `No post-unlock traffic within 2.5 s…` when it does not.
+  - Every notification line states its length, e.g. `BLE notification (13 bytes): f0 d1 …`.
+    Only the 13-byte `F0 D1` frame carries cadence, resistance, distance and elapsed time;
+    short `F0 D2`/`F0 D1` frames are status or resistance only and are ignored by design.
   - The client writes with response and paces the init sequence on the bike's notifications
     like QZ does. If the log shows `Using BLE writes without response`, the characteristic
     cannot confirm writes and timing is less reliable.

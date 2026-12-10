@@ -35,6 +35,11 @@
   // attempt failed and letting a new challenge be answered.
   const UNLOCK_WATCHDOG_MS = 2500;
   const TELEMETRY_WARNING_MS = 12000;
+  // Chrome rejects a write while any other GATT operation is in flight, so
+  // every write goes through one queue (bleak does the same inside the client).
+  const WRITE_TIMEOUT_MS = 4000;
+  const WRITE_RETRY_MS = 150;
+  const WRITE_ATTEMPTS = 3;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const nowIso = () => new Date().toISOString();
@@ -127,14 +132,53 @@
   })();
 
   // -------------------------------------------------------------------- ble
+  let writeQueue = Promise.resolve();
+
+  /**
+   * Serialise every GATT write. The init loop, the unlock response and the 2 s
+   * keepalive all write independently; without this queue Chrome answers the
+   * second one with "GATT operation already in progress" and drops it.
+   */
   function writeFrame(bytes) {
-    if (!writeChar) return Promise.reject(new Error('BLE write characteristic is not ready'));
+    const attempt = writeQueue.then(() => performWrite(bytes), () => performWrite(bytes));
+    writeQueue = attempt.then(() => undefined, () => undefined);
+    return attempt;
+  }
+
+  function isOperationInProgress(error) {
+    return /already in progress|InvalidStateError/i.test(
+      String((error && `${error.name} ${error.message}`) || error),
+    );
+  }
+
+  async function performWrite(bytes) {
+    if (!writeChar) throw new Error('BLE write characteristic is not ready');
+    if (!writeMode) throw new Error('BLE write characteristic does not support writes');
     const data = new Uint8Array(bytes);
-    // QZ writes with response, which is also the only mode where Chrome tells
-    // us the bike actually accepted the packet.
-    if (writeMode === 'with') return writeChar.writeValueWithResponse(data);
-    if (writeMode === 'without') return writeChar.writeValueWithoutResponse(data);
-    return Promise.reject(new Error('BLE write characteristic does not support writes'));
+
+    for (let attempt = 1; attempt <= WRITE_ATTEMPTS; attempt += 1) {
+      try {
+        if (writeMode === 'with') {
+          await withTimeout(writeChar.writeValueWithResponse(data), WRITE_TIMEOUT_MS, 'BLE write timed out');
+        } else {
+          await withTimeout(writeChar.writeValueWithoutResponse(data), WRITE_TIMEOUT_MS, 'BLE write timed out');
+        }
+        return;
+      } catch (error) {
+        // A refused operation was never sent, so a retry cannot duplicate a frame.
+        if (attempt < WRITE_ATTEMPTS && isOperationInProgress(error)) {
+          logEvent(`BLE write found another GATT operation in progress; retrying (${attempt}/${WRITE_ATTEMPTS - 1}).`);
+          await sleep(WRITE_RETRY_MS);
+          continue;
+        }
+        if (attempt === 1 && writeMode === 'with' && /not ?supported/i.test(String(error.message || ''))) {
+          writeMode = 'without';
+          logEvent('This bike rejects write-with-response; falling back to write-without-response.');
+          continue;
+        }
+        throw error;
+      }
+    }
   }
 
   function nextNotification(timeoutMs) {
@@ -350,8 +394,7 @@
       release();
     }
     const view = characteristic.value;
-    const frame = Array.from(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
-    // Serialise frames so the recorder sees them in wire order even though
+    const frame = Array.from(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));    // Serialise frames so the recorder sees them in wire order even though
     // IndexedDB writes are asynchronous.
     frameQueue = frameQueue
       .then(() => processFrame(frame))
@@ -360,7 +403,7 @@
 
   async function processFrame(frame) {
     const frameHex = hex(frame);
-    logEvent(`BLE notification: ${frameHex}`, 'info', { frame_hex: frameHex });
+    logEvent(`BLE notification (${frame.length} bytes): ${frameHex}`, 'info', { frame_hex: frameHex });
 
     if (frame.length === 8 && frame[0] === 0xF0 && frame[1] === 0xE0) {
       bike.unlockSeen = true;
@@ -493,6 +536,7 @@
     server = null;
     writeChar = null;
     writeMode = null;
+    writeQueue = Promise.resolve();
     bike.connected = false;
     if (activeServer && activeServer.connected) {
       try { activeServer.disconnect(); } catch (error) { if (!quiet) logEvent(`Disconnect warning: ${error.message}`, 'error'); }
