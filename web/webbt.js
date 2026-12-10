@@ -793,7 +793,9 @@
       logEvent('This browser has no Web Bluetooth. Open this page in Chrome or Edge on Android.', 'error');
       const sub = document.getElementById('deviceSub');
       if (sub) {
-        sub.textContent = 'Web Bluetooth needs Chrome or Edge on Android (iOS has no support).';
+        let fallback = 'aws/';
+        try { fallback = new URL('aws/', location.href).href; } catch (error) { /* keep the relative path */ }
+        sub.textContent = `Web Bluetooth needs Chrome or Edge on Android (iOS has no support). The AWS agent build is at ${fallback}`;
         sub.title = '';
       }
     }

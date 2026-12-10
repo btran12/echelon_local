@@ -286,7 +286,7 @@ aws cloudformation deploy --template-file cloudformation/echelon-aws.yaml `
 Host the dashboard by pushing this repository to GitHub. The **Publish dashboard to
 production branch** workflow builds the site and force-pushes it to a `production`
 branch; set **Settings → Pages → Source** to **Deploy from a branch**, choose
-**`production`** and **`/ (root)`**, then open `https://YOUR_USER.github.io/YOUR_REPO/`.
+**`production`** and **`/ (root)`**, then open `https://YOUR_USER.github.io/YOUR_REPO/aws/`.
 
 The API URL is baked into the build; if it changes, set it once in Settings.
 
@@ -304,14 +304,14 @@ commands in DynamoDB and the agent executes them about a second later.
 See `cloudformation/README.md` for the full deploy steps, API reference, CORS lockdown,
 and data model.
 
-The published site also contains a second build at `https://YOUR_USER.github.io/YOUR_REPO/webbt/`
-that needs no agent at all — see below.
+The published site root is the Web Bluetooth build described below; this AWS variant lives
+at `https://YOUR_USER.github.io/YOUR_REPO/aws/`.
 
 ## Run in the browser (Web Bluetooth, no agent)
 
-The `webbt` build runs the bike connection **inside the browser**, using the Web
-Bluetooth API. Nothing else has to be running: no Python process, no AWS agent, no
-machine next to the bike beyond the phone or laptop you are holding.
+The Web Bluetooth build is the **default page** of the published site. It runs the bike
+connection inside the browser, so nothing else has to be running: no Python process, no
+AWS agent, no machine next to the bike beyond the phone or laptop you are holding.
 
 The dashboard is unchanged — `web/webbt-protocol.js` is a port of `protocol.py` and
 `web/webbt-store.js` is a port of `storage.py`, and `web/webbt.js` implements the same
@@ -329,17 +329,17 @@ the init loop, the unlock response and the 2 s keepalive all write on their own 
 
 ### Use it
 
-Open the Web Bluetooth build in a supported browser:
+Open the site in a supported browser:
 
 ```text
-https://YOUR_USER.github.io/YOUR_REPO/webbt/
+https://YOUR_USER.github.io/YOUR_REPO/
 ```
 
 Windows/macOS/Linux with a Bluetooth adapter:
 
 ```powershell
 python web/build.py
-python -m http.server 8080 --directory web/dist/webbt
+python -m http.server 8080 --directory web/dist
 ```
 
 Then open http://localhost:8080. `localhost` counts as a secure context, so Web

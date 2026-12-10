@@ -3,13 +3,13 @@
 The local dashboard is served by app.py from ``static/``. GitHub Pages is a
 plain static host, so the published tree contains two variants:
 
-``dist/``
-    AWS transport (``web/cloud.js``): the dashboard talks to API Gateway and a
-    BLE agent (``aws_agent.py``) holds the bike connection.
-``dist/webbt/``
+``dist/`` (site root)
     Web Bluetooth transport (``web/webbt*.js``): the browser holds the bike
     connection itself, so no agent is needed. Chrome/Edge on Android or a
-    desktop with Bluetooth only.
+    desktop with Bluetooth only. This is the default page.
+``dist/aws/``
+    AWS transport (``web/cloud.js``): the dashboard talks to API Gateway and a
+    BLE agent (``aws_agent.py``) holds the bike connection.
 
 Both variants reuse the shared assets in ``static/`` instead of duplicating
 them in the repository.
@@ -76,7 +76,6 @@ def build_cloud(out: Path, api_url: str) -> None:
         f"window.ECHELON_CONFIG = {{ apiUrl: {json.dumps(api_url)} }};\n",
         encoding="utf-8",
     )
-    (out / ".nojekyll").write_text("", encoding="utf-8")
 
 
 def build_webbt(out: Path) -> None:
@@ -98,9 +97,15 @@ def build_webbt(out: Path) -> None:
 
 
 def build(out: Path, api_url: str) -> None:
-    build_cloud(out, api_url)
-    build_webbt(out / "webbt")
-    print(f"wrote {out} and {out / 'webbt'}")
+    # The Web Bluetooth build is the default page; the AWS one moves down a level.
+    shutil.rmtree(out / "webbt", ignore_errors=True)
+    for stale in ("cloud.js", "config.js", "ble.js", "login.html", "frame.html"):
+        (out / stale).unlink(missing_ok=True)
+
+    build_webbt(out)
+    build_cloud(out / "aws", api_url)
+    (out / ".nojekyll").write_text("", encoding="utf-8")
+    print(f"wrote {out} (web bluetooth) and {out / 'aws'} (api agent)")
 
 
 def main() -> None:

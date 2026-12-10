@@ -844,12 +844,15 @@
     const active = state.active || state.status?.workout || null;
     const live = (value) => value === null || value === undefined || Number.isNaN(Number(value));
 
-    const elapsed = active ? Number(active.duration_seconds) || 0 : telemetry?.elapsed_seconds;
+    // Tracked session only. The bike's own elapsed counter and distance keep
+    // climbing after Stop workout, so falling back to them made the ride clock
+    // look like it was still running.
+    const elapsed = active ? Number(active.duration_seconds) || 0 : null;
     const cadence = telemetry?.cadence_rpm;
     const resistance = telemetry?.resistance;
     const power = estimatePowerWatts(cadence, resistance);
     const speed = estimateSpeedKph(cadence);
-    const distance = active ? active.distance_km : telemetry?.distance_km;
+    const distance = active ? active.distance_km : null;
 
     $('#rideClock').textContent = live(elapsed) ? '0:00' : fmtDuration(elapsed);
     setMetricNumber($('#ridePower'), power, 0);
@@ -1119,6 +1122,7 @@
         state.livePoints = [];
       }
       renderWorkoutControls();
+      renderRide();
       drawLiveChart(true);
     } catch (error) {
       console.warn('Active workout load failed', error);
@@ -1341,6 +1345,7 @@
     } else if (payload.event === 'deleted') {
       scheduleRefresh();
     }
+    renderRide();
     renderWorkoutControls();
   }
 
