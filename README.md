@@ -318,6 +318,13 @@ The dashboard is unchanged — `web/webbt-protocol.js` is a port of `protocol.py
 `/status`, `/scan`, `/connect`, `/api/*` and `/ws/telemetry` surface as `app.py`, so
 `static/app.js` runs as-is.
 
+The handshake follows QZ's *timing*, not just its frames: writes go out with response, the
+init sequence waits up to 300 ms for the bike to answer before sending the next frame, and a
+direct unlock that produces no post-unlock traffic within 2.5 s is abandoned so the next
+challenge can be answered. Chrome resolves a write-without-response as soon as it queues the
+packet, so a fixed delay is not a reliable pace — a bike that is still locked only streams
+the `F0 D2` resistance frame.
+
 ### Use it
 
 Open the Web Bluetooth build in a supported browser:
@@ -405,5 +412,17 @@ before using this beyond a personal setup.
   guess UUIDs. Capture a service listing and adapt the protocol configuration.
 - Challenge response seen but no telemetry: updated firmware may require a different startup
   path. Stop repeated attempts; try the official Echelon app and a current supported QZ release.
+- **Resistance moves but cadence, speed and distance stay empty (browser build).** The bike is
+  answering the init sequence but the direct unlock did not take, so it only streams the
+  `F0 D2` resistance frame. Open **Settings → Connection log** and read the handshake:
+  - A `F0 E0` frame must appear. If it never does, the bike never offered a challenge — close
+    the official Echelon app, power-cycle the bike, and reconnect.
+  - After the activation you should see `F0 A5 01 0E A4` and then 13-byte `F0 D1` frames.
+    The client logs `Echelon direct unlock confirmed by post-unlock traffic.` when that
+    happens, and `No post-unlock traffic within 2.5 s…` when it does not.
+  - The client writes with response and paces the init sequence on the bike's notifications
+    like QZ does. If the log shows `Using BLE writes without response`, the characteristic
+    cannot confirm writes and timing is less reliable.
+  - Keep the tab in the foreground: a backgrounded tab gets throttled and stalls the 2 s poll.
 - Windows BLE issues: run the terminal normally first; ensure Windows Bluetooth is enabled
   and the adapter supports BLE. Do not run multiple BLE clients simultaneously.

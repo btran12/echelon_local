@@ -25,6 +25,16 @@
   const DEVICE_KEY = 'echelon.webbt.deviceId';
   const POLL_INTERVAL_MS = 2000;
   const CONNECT_TIMEOUT_MS = 20000;
+  // QZ paces the init sequence on the bike: after each frame it waits up to
+  // 300 ms for a notification before sending the next one. Chrome resolves a
+  // write-without-response the moment it queues the packet, so a fixed sleep is
+  // the only pacing this code had and the bike can be slower than that.
+  const INIT_NOTIFICATION_TIMEOUT_MS = 300;
+  const MIN_INIT_GAP_MS = 80;
+  // QZ gives the direct unlock 2.5 s from the activation before declaring the
+  // attempt failed and letting a new challenge be answered.
+  const UNLOCK_WATCHDOG_MS = 2500;
+  const TELEMETRY_WARNING_MS = 12000;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const nowIso = () => new Date().toISOString();
@@ -59,13 +69,20 @@
   let gattDevice = null;
   let server = null;
   let writeChar = null;
+  let writeMode = null;
   let pollTimer = null;
   let pollCounter = 1;
   let unlockAttempted = false;
+  let unlockSucceeded = false;
+  let unlockWatchdog = null;
+  let pendingNotification = null;
+  let telemetryWarning = null;
+  let sawTelemetry = false;
   let connecting = false;
   let frameQueue = Promise.resolve();
 
   const knownDevices = new Map();
+  const notifiedCharacteristics = new Set();
 
   function logEvent(message, level = 'info', data = null) {
     const item = { timestamp: nowIso(), level, message, data };
@@ -113,9 +130,49 @@
   function writeFrame(bytes) {
     if (!writeChar) return Promise.reject(new Error('BLE write characteristic is not ready'));
     const data = new Uint8Array(bytes);
-    if (writeChar.properties.writeWithoutResponse) return writeChar.writeValueWithoutResponse(data);
-    if (writeChar.properties.write) return writeChar.writeValueWithResponse(data);
+    // QZ writes with response, which is also the only mode where Chrome tells
+    // us the bike actually accepted the packet.
+    if (writeMode === 'with') return writeChar.writeValueWithResponse(data);
+    if (writeMode === 'without') return writeChar.writeValueWithoutResponse(data);
     return Promise.reject(new Error('BLE write characteristic does not support writes'));
+  }
+
+  function nextNotification(timeoutMs) {
+    return new Promise((resolve) => {
+      let timer = null;
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        if (pendingNotification === finish) pendingNotification = null;
+        resolve();
+      };
+      pendingNotification = finish;
+      timer = setTimeout(finish, timeoutMs);
+    });
+  }
+
+  function clearUnlockWatchdog() {
+    if (unlockWatchdog !== null) {
+      clearTimeout(unlockWatchdog);
+      unlockWatchdog = null;
+    }
+  }
+
+  function armUnlockWatchdog() {
+    clearUnlockWatchdog();
+    if (unlockSucceeded) return;
+    unlockWatchdog = setTimeout(() => {
+      unlockWatchdog = null;
+      if (unlockSucceeded) return;
+      // Match QZ: give up on this attempt but allow a fresh challenge to be
+      // answered, instead of locking the unlock out for the whole session.
+      unlockAttempted = false;
+      bike.lastError = 'The bike did not send telemetry after the unlock.';
+      logEvent('No post-unlock traffic within 2.5 s. The bike likely rejected the activation; a new challenge will be answered.', 'error');
+      broadcast({ type: 'status', status: status() });
+    }, UNLOCK_WATCHDOG_MS);
   }
 
   function withTimeout(promise, ms, message) {
@@ -195,6 +252,9 @@
     bike.state = 'connecting';
     bike.lastError = null;
     unlockAttempted = false;
+    unlockSucceeded = false;
+    sawTelemetry = false;
+    notifiedCharacteristics.clear();
     bike.unlockSeen = false;
     if (recorder) recorder.resetForConnection();
     bike.deviceAddress = address;
@@ -214,6 +274,13 @@
         );
       });
       writeChar = await service.getCharacteristic(P.WRITE_UUID);
+      // QZ writes with response. Prefer it: a rejected packet surfaces as an
+      // error instead of vanishing, and it paces the init sequence.
+      writeMode = writeChar.properties.write ? 'with'
+        : (writeChar.properties.writeWithoutResponse ? 'without' : null);
+      if (!writeMode) throw new Error('The QZ write characteristic advertises no write support.');
+      logEvent(`Using BLE writes ${writeMode === 'with' ? 'with' : 'without'} response.`);
+
       for (const uuid of P.NOTIFY_UUIDS) {
         const characteristic = await service.getCharacteristic(uuid);
         characteristic.addEventListener('characteristicvaluechanged', handleNotification);
@@ -225,20 +292,35 @@
 
       bike.state = 'initializing';
       for (const frame of P.initFrames()) {
+        const started = performance.now();
+        const notification = nextNotification(INIT_NOTIFICATION_TIMEOUT_MS);
         await writeFrame(frame);
-        await sleep(120);
+        await notification;
+        const elapsed = performance.now() - started;
+        if (elapsed < MIN_INIT_GAP_MS) await sleep(MIN_INIT_GAP_MS - elapsed);
       }
       // QZ sends the ordinary activation frame only if a direct challenge was
       // not seen while the pre-activation initialization ran.
       if (!unlockAttempted) {
         await writeFrame(P.activationCommand());
         logEvent('No challenge observed during init; sent standard QZ activation frame.');
+        armUnlockWatchdog();
       }
 
       bike.state = 'waiting_for_telemetry';
       bike.latest = { ...bike.latest, connected: true, state: bike.state };
       logEvent('Sent QZ initialization frames; waiting for challenge/telemetry.');
       startPolling();
+      clearTimeout(telemetryWarning);
+      telemetryWarning = setTimeout(() => {
+        if (sawTelemetry || !bike.connected) return;
+        logEvent(
+          bike.unlockSeen
+            ? 'No cadence frames yet: the bike answered the init but is only sending resistance. The unlock did not complete.'
+            : 'No cadence frames yet: no F0 E0 challenge arrived. If the resistance value moves, the bike is awake but still locked.',
+          'error',
+        );
+      }, TELEMETRY_WARNING_MS);
       try { localStorage.setItem(DEVICE_KEY, device.id); } catch (error) { /* private mode */ }
       broadcast({ type: 'status', status: status() });
       return status();
@@ -256,7 +338,18 @@
   }
 
   function handleNotification(notifyEvent) {
-    const view = notifyEvent.target.value;
+    const characteristic = notifyEvent.target;
+    if (characteristic && characteristic.uuid && !notifiedCharacteristics.has(characteristic.uuid)) {
+      notifiedCharacteristics.add(characteristic.uuid);
+      logEvent(`First notification on ${characteristic.uuid}.`);
+    }
+    // Release the init pacing wait before queueing the frame.
+    if (pendingNotification) {
+      const release = pendingNotification;
+      pendingNotification = null;
+      release();
+    }
+    const view = characteristic.value;
     const frame = Array.from(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
     // Serialise frames so the recorder sees them in wire order even though
     // IndexedDB writes are asynchronous.
@@ -285,6 +378,17 @@
           await sendUnlock(response);
         }
       }
+    }
+
+    // QZ treats the F0 A5 01 0E A4 acknowledgement and 13-byte F0 D1 frames as
+    // proof that the direct unlock took.
+    const acknowledged = frame.length === 5 && frame[0] === 0xF0 && frame[1] === 0xA5;
+    const telemetryFrame = frame.length === 13;
+    if (telemetryFrame) sawTelemetry = true;
+    if ((acknowledged || telemetryFrame) && !unlockSucceeded) {
+      unlockSucceeded = true;
+      clearUnlockWatchdog();
+      logEvent('Echelon direct unlock confirmed by post-unlock traffic.');
     }
 
     const parsed = P.decodeTelemetry(frame);
@@ -322,6 +426,7 @@
       const activation = P.activationCommand();
       await writeFrame(activation);
       logEvent(`Sent QZ activation command: ${hex(activation)}`);
+      armUnlockWatchdog();
     } catch (error) {
       bike.lastError = error.message;
       logEvent(`Unlock write failed: ${error.message}`, 'error');
@@ -351,9 +456,12 @@
 
   function handleDisconnected() {
     stopPolling();
+    clearUnlockWatchdog();
+    clearTimeout(telemetryWarning);
     bike.connected = false;
     server = null;
     writeChar = null;
+    writeMode = null;
     finishWorkout().then(() => {
       bike.state = 'disconnected';
       bike.latest = { ...bike.latest, connected: false, state: 'disconnected' };
@@ -375,6 +483,8 @@
 
   async function disconnect(quiet = false) {
     stopPolling();
+    clearUnlockWatchdog();
+    clearTimeout(telemetryWarning);
     const activeServer = server;
     if (gattDevice) {
       try { gattDevice.removeEventListener('gattserverdisconnected', handleDisconnected); } catch (error) { /* ignore */ }
@@ -382,6 +492,7 @@
     gattDevice = null;
     server = null;
     writeChar = null;
+    writeMode = null;
     bike.connected = false;
     if (activeServer && activeServer.connected) {
       try { activeServer.disconnect(); } catch (error) { if (!quiet) logEvent(`Disconnect warning: ${error.message}`, 'error'); }

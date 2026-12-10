@@ -29,6 +29,7 @@ const hexOf = (bytes) => protocol.toHex(bytes);
 
 function makePeripheral(onWrite) {
   const writes = [];
+  const modes = [];
   const listeners = new Set();
   let writeCount = 0;
 
@@ -42,12 +43,19 @@ function makePeripheral(onWrite) {
       if (type === 'characteristicvaluechanged') listeners.delete(handler);
     },
     async writeValueWithoutResponse(data) {
-      writes.push(Array.from(data));
-      writeCount += 1;
-      await onWrite(writeCount);
+      await record(data, 'without');
     },
-    async writeValueWithResponse(data) { writes.push(Array.from(data)); },
+    async writeValueWithResponse(data) {
+      await record(data, 'with');
+    },
   };
+
+  async function record(data, mode) {
+    writes.push(Array.from(data));
+    modes.push(mode);
+    writeCount += 1;
+    await onWrite(writeCount);
+  }
 
   const service = {
     async getCharacteristic(uuid) {
@@ -77,16 +85,18 @@ function makePeripheral(onWrite) {
 
   function notify(bytes) {
     const view = new DataView(new Uint8Array(bytes).buffer);
-    listeners.forEach((handler) => handler({ target: { value: view } }));
+    const target = { uuid: protocol.NOTIFY_UUIDS[0], value: view };
+    listeners.forEach((handler) => handler({ target }));
   }
 
-  return { device, writes, notify, server };
+  return { device, writes, modes, notify, server };
 }
 
-function installBrowserGlobals(device) {
+function installBrowserGlobals(devices) {
   const storage = new Map();
   const fetchImpl = globalThis.fetch;
   const dummySocket = function DummySocket() { throw new Error('unexpected native socket'); };
+  let picked = 0;
 
   const fakeWindow = { fetch: fetchImpl, WebSocket: dummySocket };
   const fakeDocument = {
@@ -99,8 +109,8 @@ function installBrowserGlobals(device) {
   };
   const fakeNavigator = {
     bluetooth: {
-      async requestDevice() { return device; },
-      async getDevices() { return [device]; },
+      async requestDevice() { return devices[picked++]; },
+      async getDevices() { return devices; },
     },
   };
   const fakeStorage = {
@@ -139,7 +149,10 @@ async function main() {
   peripheral = makePeripheral(async (count) => {
     if (count === 6) peripheral.notify(CHALLENGE);
   });
-  const fakeWindow = installBrowserGlobals(peripheral.device);
+  const silent = makePeripheral(async () => { /* never challenges */ });
+  silent.device.id = 'fake-device-id-2';
+  silent.device.name = 'ECH-QUIET';
+  const fakeWindow = installBrowserGlobals([peripheral.device, silent.device]);
   const bt = fakeWindow.EchelonWebBT;
   if (!bt) throw new Error('webbt.js did not expose EchelonWebBT');
 
@@ -161,6 +174,7 @@ async function main() {
   const written = peripheral.writes.map(hexOf);
   const initFrames = protocol.initFrames().map(hexOf);
   check('init frames are sent in order', initFrames.every((frame, index) => written[index] === frame), written.slice(0, 8));
+  check('writes use QZ write-with-response', peripheral.modes.every((mode) => mode === 'with'), peripheral.modes);
 
   const expectedResponse = hexOf(protocol.responseForChallenge(CHALLENGE));
   const activation = hexOf(protocol.activationCommand());
@@ -196,6 +210,20 @@ async function main() {
 
   const disconnected = await bt.disconnect();
   check('disconnect clears the link', disconnected.connected === false, disconnected);
+
+  // A bike that never challenges still gets the full init plus the QZ
+  // fallback activation frame, which is what this client relied on before.
+  const quietDevices = await bt.scan();
+  await bt.connect(quietDevices[0].address, quietDevices[0].name);
+  await sleep(2400); // six paced init steps, up to 300 ms each
+  const quietWrites = silent.writes.map(hexOf);
+  check('quiet bike gets all six init frames',
+    initFrames.every((frame, index) => quietWrites[index] === frame), quietWrites);
+  check('quiet bike gets the fallback activation',
+    quietWrites[6] === hexOf(protocol.activationCommand()), quietWrites);
+  const quietStatus = await (await fakeWindow.fetch('/status')).json();
+  check('no challenge is reported as such', quietStatus.unlock_challenge_seen === false, quietStatus);
+  await bt.disconnect();
 
   const failures = checks.filter((item) => !item.ok);
   process.stdout.write(JSON.stringify({ ok: failures.length === 0, checks }, null, 2));
