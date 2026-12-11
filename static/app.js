@@ -37,6 +37,9 @@
     seenEvents: new Set(),
     refreshTimer: null,
     lastLiveDraw: 0,
+    connectDevices: [],
+    connectChoice: '',
+    connectScanned: false,
   };
 
   const METRICS = {
@@ -777,6 +780,10 @@
     $('#workoutBtn').disabled = !connected && !state.active;
     $('#scanBtn').disabled = status.state === 'scanning';
 
+    // A connection can land after the prompt was opened (auto-reconnect, or a
+    // second tab), so the prompt closes itself once the bike answers.
+    if (connected && $('#connectDialog')?.open) closeConnectPrompt();
+
     renderWorkoutControls();
   }
 
@@ -1356,42 +1363,192 @@
   }
 
   // -------------------------------------------------------------------- setup
+  /**
+   * Ask the transport for nearby bikes. The Web Bluetooth build shows the
+   * browser's own picker as part of this call; the AWS agent returns a list.
+   */
+  async function scanForBikes() {
+    try {
+      const data = await api('/scan', 'POST');
+      const devices = Array.isArray(data.devices) ? data.devices : [];
+      if (data.timed_out) {
+        addEvent({ level: 'error', message: 'Scan timed out: the bike agent did not respond. Start aws_agent.py on the bike machine.', timestamp: new Date().toISOString() });
+        showToast('No answer from the bike agent.', 'error');
+      } else if (!devices.length) {
+        showToast('No Echelon bike found. Wake the bike and scan again.', 'error');
+      } else {
+        showToast(`Found ${devices.length} device${devices.length === 1 ? '' : 's'}`);
+      }
+      return { devices, timedOut: Boolean(data.timed_out) };
+    } catch (error) {
+      const cancelled = /cancel|chooser|no device selected|user denied|denied/i.test(error.message || '');
+      if (!cancelled) {
+        addEvent({ level: 'error', message: error.message, timestamp: new Date().toISOString() });
+        showToast(error.message, 'error');
+      }
+      return { devices: [], cancelled };
+    }
+  }
+
+  /** Keep the Settings picker in step with whatever the dialog found. */
+  function fillDeviceSelect(devices, timedOut) {
+    const select = $('#deviceSelect');
+    if (!select) return;
+    select.innerHTML = '';
+    if (!devices.length) {
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = timedOut ? 'No answer from the bike agent' : 'Scan to find bike…';
+      select.appendChild(option);
+    }
+    devices.forEach((device) => {
+      const option = document.createElement('option');
+      option.value = device.address;
+      option.dataset.name = device.name || 'Echelon';
+      option.textContent = `${device.name || 'Echelon'} · ${device.address}${device.rssi !== null && device.rssi !== undefined ? ` (${device.rssi} dBm)` : ''}`;
+      select.appendChild(option);
+    });
+    select.dispatchEvent(new Event('change'));
+  }
+
+  async function connectToBike(address, name) {
+    const status = await api('/connect', 'POST', { address, name: name || 'Echelon' });
+    rememberDevice(address, name || 'Echelon');
+    renderStatus(status);
+    state.livePoints = [];
+    return status;
+  }
+
+  /* ------------------------------------------------------- connect prompt */
+  function openConnectPrompt(message) {
+    const dialog = $('#connectDialog');
+    if (!dialog) return;
+    const sub = $('#connectSub');
+    if (sub && message) sub.textContent = message;
+    renderConnectList();
+    if (typeof dialog.showModal === 'function') {
+      if (!dialog.open) dialog.showModal();
+    } else {
+      dialog.setAttribute('open', '');
+    }
+  }
+
+  function closeConnectPrompt() {
+    const dialog = $('#connectDialog');
+    if (!dialog) return;
+    if (typeof dialog.close === 'function') dialog.close();
+    else dialog.removeAttribute('open');
+  }
+
+  function renderConnectList() {
+    const list = $('#connectList');
+    if (!list) return;
+    list.innerHTML = '';
+    const devices = state.connectDevices;
+    if (!devices.length) {
+      const empty = document.createElement('p');
+      empty.className = 'connect-empty';
+      empty.textContent = state.connectScanned
+        ? 'No bikes found. Wake the bike and scan again.'
+        : 'Scan to look for a bike nearby.';
+      list.appendChild(empty);
+    }
+    devices.forEach((device) => {
+      const picked = device.address === state.connectChoice;
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = `connect-device${picked ? ' is-picked' : ''}`;
+      row.setAttribute('role', 'radio');
+      row.setAttribute('aria-checked', String(picked));
+      const name = document.createElement('strong');
+      name.textContent = device.name || 'Echelon';
+      const meta = document.createElement('span');
+      meta.textContent = [
+        device.address,
+        device.rssi === null || device.rssi === undefined ? '' : `${device.rssi} dBm`,
+      ].filter(Boolean).join(' · ');
+      row.append(name, meta);
+      row.addEventListener('click', () => {
+        state.connectChoice = device.address;
+        renderConnectList();
+      });
+      list.appendChild(row);
+    });
+    const go = $('#connectGo');
+    if (go) go.disabled = !state.connectChoice;
+  }
+
+  async function scanFromConnectPrompt() {
+    const button = $('#connectScan');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Scanning…';
+    }
+    const sub = $('#connectSub');
+    if (sub) sub.textContent = 'Looking for nearby bikes…';
+    const { devices, timedOut, cancelled } = await scanForBikes();
+    state.connectScanned = true;
+    state.connectDevices = devices;
+    state.connectChoice = devices.length ? devices[0].address : '';
+    renderConnectList();
+    if (devices.length) fillDeviceSelect(devices, false);
+    if (sub) {
+      sub.textContent = devices.length
+        ? 'Pick your bike, then connect.'
+        : (cancelled ? 'No bike picked. Scan again when you are ready.'
+          : (timedOut ? 'The bike agent did not answer.' : 'No bikes found yet.'));
+    }
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'Scan again';
+    }
+  }
+
+  async function connectFromConnectPrompt() {
+    const device = state.connectDevices.find((item) => item.address === state.connectChoice);
+    if (!device) return;
+    const button = $('#connectGo');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Connecting…';
+    }
+    const sub = $('#connectSub');
+    if (sub) sub.textContent = `Connecting to ${device.name || 'your bike'}…`;
+    try {
+      await connectToBike(device.address, device.name || 'Echelon');
+      closeConnectPrompt();
+      showToast(`Connected to ${device.name || 'your bike'}`);
+    } catch (error) {
+      if (sub) sub.textContent = 'Could not connect. Wake the bike and try again.';
+      showToast(error.message, 'error');
+      fetchStatus();
+    } finally {
+      if (button) button.textContent = 'Connect';
+      renderConnectList();
+    }
+  }
+
   function bindEvents() {
+    $('#connectScan')?.addEventListener('click', scanFromConnectPrompt);
+    $('#connectGo')?.addEventListener('click', connectFromConnectPrompt);
+    $('#connectLater')?.addEventListener('click', closeConnectPrompt);
+    $('#connectClose')?.addEventListener('click', closeConnectPrompt);
+    const connectDialog = $('#connectDialog');
+    if (connectDialog) {
+      // Dismissing with Escape is the same as "Not now".
+      connectDialog.addEventListener('cancel', () => closeConnectPrompt());
+    }
+
     $('#scanBtn').addEventListener('click', async () => {
       const button = $('#scanBtn');
       button.disabled = true;
       button.textContent = 'Scanning…';
       $('#deviceSelect').innerHTML = '<option value="">Scanning for bike…</option>';
-      try {
-        const data = await api('/scan', 'POST');
-        const select = $('#deviceSelect');
-        select.innerHTML = '';
-        if (data.timed_out) {
-          select.innerHTML = '<option value="">No answer from the bike agent</option>';
-          showToast('No answer from the bike agent. Start it on the bike machine, then scan again.', 'error');
-          addEvent({ level: 'error', message: 'Scan timed out: the bike agent did not respond. Start aws_agent.py on the bike machine.', timestamp: new Date().toISOString() });
-        } else if (!data.devices || !data.devices.length) {
-          select.innerHTML = '<option value="">No likely Echelon devices found</option>';
-          showToast('The agent scanned but found no Echelon bike. Wake the bike (pedal a few turns) and scan again.', 'error');
-        } else {
-          data.devices.forEach((device) => {
-            const option = document.createElement('option');
-            option.value = device.address;
-            option.dataset.name = device.name || 'Echelon';
-            option.textContent = `${device.name || 'Echelon'} · ${device.address}${device.rssi !== null && device.rssi !== undefined ? ` (${device.rssi} dBm)` : ''}`;
-            select.appendChild(option);
-          });
-          showToast(`Found ${data.devices.length} device${data.devices.length === 1 ? '' : 's'}`);
-        }
-        select.dispatchEvent(new Event('change'));
-        renderStatus(state.status);
-      } catch (error) {
-        showToast(error.message, 'error');
-        addEvent({ level: 'error', message: error.message, timestamp: new Date().toISOString() });
-      } finally {
-        button.disabled = false;
-        button.textContent = 'Scan';
-      }
+      const { devices, timedOut } = await scanForBikes();
+      fillDeviceSelect(devices, timedOut);
+      renderStatus(state.status);
+      button.disabled = false;
+      button.textContent = 'Scan';
     });
 
     $('#connectBtn').addEventListener('click', async () => {
@@ -1401,14 +1558,9 @@
       button.disabled = true;
       button.textContent = 'Connecting…';
       try {
-        const status = await api('/connect', 'POST', {
-          address: option.value,
-          name: option.dataset.name || option.textContent || 'Echelon',
-        });
-        rememberDevice(option.value, option.dataset.name || option.textContent || 'Echelon');
-        renderStatus(status);
+        await connectToBike(option.value, option.dataset.name || option.textContent || 'Echelon');
+        closeConnectPrompt();
         showToast('Connected. Waiting for telemetry…');
-        state.livePoints = [];
       } catch (error) {
         showToast(error.message, 'error');
         fetchStatus();
@@ -1666,7 +1818,18 @@
     const requestedWorkout = new URLSearchParams(location.search).get('workout');
     if (requestedWorkout) openDetail(requestedWorkout);
     drawLiveChart(true);
-    autoConnect();
+    if (!state.status?.connected) {
+      // The prompt opens straight away; a silent reconnect closes it again.
+      const last = lastDevice();
+      openConnectPrompt(last
+        ? `Reconnecting to ${last.name || 'your bike'}…`
+        : 'No bike connected. Scan to find yours.');
+    }
+    await autoConnect();
+    if (!state.status?.connected && $('#connectDialog')?.open) {
+      const sub = $('#connectSub');
+      if (sub) sub.textContent = 'No bike connected. Scan to find yours.';
+    }
   }
 
   document.addEventListener('DOMContentLoaded', init);

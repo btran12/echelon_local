@@ -59,13 +59,13 @@ Open http://127.0.0.1:8000.
 ## Use
 
 1. Power the bike on.
-2. Open the dashboard and click the **gear icon** to open Settings.
-3. In the **Bike** section, click **Scan**.
-4. Select the device whose name matches your bike, normally beginning with `ECH`.
-5. Click **Connect**.
-6. Review the connection log in Settings. If the 0xF0 0xE0 challenge is seen, the client
+2. Open the dashboard. If no bike is connected, a **Connect your bike** prompt opens on its
+   own — click **Scan for bikes**, pick your bike from the list, then **Connect**. **Not now**
+   dismisses it, and Settings has the same controls at any time.
+3. Select the device whose name matches your bike, normally beginning with `ECH`.
+4. Review the connection log in Settings. If the 0xF0 0xE0 challenge is seen, the client
    attempts the QZ direct response and sends the activation command 500 ms later.
-7. A connection is not considered successful merely because BLE connects. Wait for valid
+5. A connection is not considered successful merely because BLE connects. Wait for valid
    post-unlock packets and compare displayed cadence/resistance/distance with the bike.
 
 The client also sends QZ's `F0 A0` poll every 2 seconds, which keeps the bike from dropping
@@ -185,7 +185,8 @@ display preference only; it is not written to the database.
 Open **Settings** (gear icon in the header) to change, per browser:
 
 - **Bike** — connection status, Scan, device picker, Connect/Disconnect, and the BLE
-  connection log.
+  connection log. The same controls appear in the **Connect your bike** prompt that opens on
+  launch whenever no bike is connected.
 - **Distance units** — Miles (default, with mph) or Kilometres.
 - **Theme** — white (default) or dark. Both are flat, gradient-free themes.
 
@@ -456,9 +457,11 @@ adb reverse tcp:8080 tcp:8080
 
 and open `http://localhost:8080` on the phone.
 
-Click **Scan**; the browser's Bluetooth picker opens already filtered to Echelon devices — names
+Open the page and the **Connect your bike** prompt appears if nothing is connected: **Scan for
+bikes** opens the browser's Bluetooth picker, already filtered to Echelon devices — names
 starting with `ECH`, or anything advertising the bike's `0bf669f0-…` service. Choose your bike,
-then **Connect** (or let the page reconnect to the bike you used last). From there the flow
+then **Connect** (or let the page reconnect to the bike you used last and the prompt closes
+itself). From there the flow
 is identical: init frames, the `F0 E0` challenge and response, activation, the 2-second
 keepalive, and workout recording once you press **Start workout**.
 

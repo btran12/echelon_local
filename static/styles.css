@@ -647,6 +647,43 @@ h3 { margin: 0; font-size: 1rem; font-weight: 650; }
 .icon-btn svg { width: 18px; height: 18px; }
 
 .settings-dialog { width: min(520px, calc(100vw - 32px)); }
+
+/* First-run connect prompt: scan, pick a bike, connect. */
+.connect-dialog { width: min(430px, calc(100vw - 32px)); }
+.connect-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+.connect-head h3 { margin: 0 0 3px; font-size: 1.15rem; letter-spacing: -0.02em; }
+.connect-head > div { flex: 1 1 auto; min-width: 0; }
+.connect-icon {
+  display: grid; place-items: center; flex: none;
+  width: 38px; height: 38px; border-radius: 11px;
+  background: var(--accent-soft); color: var(--accent);
+}
+.connect-icon svg { width: 20px; height: 20px; }
+.connect-list { display: grid; gap: 8px; margin-bottom: 12px; }
+.connect-device {
+  appearance: none; width: 100%; text-align: left; cursor: pointer;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 11px 13px; border-radius: var(--radius-sm);
+  border: 1px solid var(--line); background: var(--surface-2); color: var(--text);
+  font: inherit; transition: border-color 0.15s, background 0.15s;
+}
+.connect-device:hover { border-color: var(--muted-2); }
+.connect-device strong { font-size: 0.92rem; font-weight: 600; }
+.connect-device span { color: var(--muted-2); font-size: 0.74rem; font-variant-numeric: tabular-nums; }
+.connect-device.is-picked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.connect-device:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.connect-empty {
+  margin: 0; padding: 18px 14px; text-align: center;
+  border: 1px dashed var(--line-strong); border-radius: var(--radius-sm);
+  color: var(--muted-2); font-size: 0.82rem;
+}
+.connect-note { margin: 0 0 14px; }
+.connect-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.connect-spacer { flex: 1 1 auto; }
 .settings-group {
   display: grid; gap: 12px;
   padding: 16px 0;

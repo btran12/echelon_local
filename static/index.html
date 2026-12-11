@@ -533,6 +533,30 @@
   </div>
 </dialog>
 
+<dialog class="dialog connect-dialog" id="connectDialog" aria-labelledby="connectTitle">
+  <div class="connect-head">
+    <span class="connect-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7.5 17 16.5 12 21V3l5 4.5L7 16.5"/></svg>
+    </span>
+    <div>
+      <h3 id="connectTitle">Connect your bike</h3>
+      <span class="hint" id="connectSub">No bike connected. Scan to find yours.</span>
+    </div>
+    <button class="icon-btn" id="connectClose" type="button" aria-label="Close">×</button>
+  </div>
+
+  <div class="connect-list" id="connectList" role="radiogroup" aria-label="Bikes nearby"></div>
+
+  <p class="hint connect-note">Power the bike on, close any other app using it, and turn the pedals once so it advertises.</p>
+
+  <div class="connect-actions">
+    <button class="btn ghost" id="connectScan" type="button">Scan for bikes</button>
+    <span class="connect-spacer"></span>
+    <button class="btn ghost" id="connectLater" type="button">Not now</button>
+    <button class="btn primary" id="connectGo" type="button" disabled>Connect</button>
+  </div>
+</dialog>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <nav class="bottom-nav" aria-label="Pages">
