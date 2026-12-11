@@ -620,7 +620,9 @@ function encodeWav(audio) {
 
   function browserLine(item) {
     try {
-      if (!window.speechSynthesis) {
+      // Muting clears the queue, but an audio error can land a fallback here
+      // after that, so the flag is checked again at the point of speech.
+      if (session.muted || !window.speechSynthesis) {
         endLine(item);
         return;
       }
