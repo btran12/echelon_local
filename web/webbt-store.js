@@ -238,7 +238,7 @@
       backend,
       getWorkout,
 
-      async createWorkout(startedAtMs, source = 'auto') {
+      async createWorkout(startedAtMs, source = 'manual') {
         return backend.addWorkout({
           started_at: isoLocal(startedAtMs),
           ended_at: null,
@@ -470,8 +470,7 @@
     const recorder = {
       store,
       workoutId: null,
-      autoPaused: false,
-      source: 'auto',
+      source: 'manual',
       startedAt: null,
       startedClock: 0,
       lastSampleClock: 0,
@@ -494,10 +493,6 @@
 
       get active() {
         return recorder.workoutId !== null;
-      },
-
-      resetForConnection() {
-        recorder.autoPaused = false;
       },
 
       fields() {
@@ -539,7 +534,7 @@
         };
       },
 
-      async start(source = 'auto') {
+      async start(source = 'manual') {
         if (recorder.active) return recorder.summary();
         const started = nowMs();
         recorder.startedAt = started;
@@ -566,15 +561,13 @@
         return recorder.summary();
       },
 
-      /** Feed one telemetry snapshot. Resolves to "started" on auto-start. */
+      /**
+       * Feed one telemetry snapshot. Recording is only ever started by an
+       * explicit call to start(), so snapshots that arrive with no active
+       * workout are ignored.
+       */
       async handle(metrics) {
-        let event = null;
-        if (!recorder.active) {
-          const moving = (metrics.cadence_rpm || 0) > 0;
-          if (recorder.autoPaused || !moving) return null;
-          await recorder.start('auto');
-          event = 'started';
-        }
+        if (!recorder.active) return null;
 
         const cadence = metrics.cadence_rpm;
         const speed = cadence !== null && cadence !== undefined ? round(cadence * KMH_PER_RPM, 2) : null;
@@ -621,7 +614,6 @@
         if (now - recorder.lastFlushClock >= FLUSH_INTERVAL_SECONDS && recorder.pending.length) {
           await recorder.checkpoint();
         }
-        return event;
       },
 
       async checkpoint() {

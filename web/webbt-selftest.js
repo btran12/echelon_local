@@ -7,7 +7,7 @@
  * against the browser ports. No dependencies, no test framework.
  *
  *   {"op": "protocol", "challenges": [...], "polls": [...], "frames": [...]}
- *   {"op": "record",   "base_ms": 0, "steps": [{"at": 0, "metrics": {...}}]}
+ *   {"op": "record",   "base_ms": 0, "start": "manual", "steps": [{"at": 0, "metrics": {...}}]}
  *   {"op": "fixtures", "days": 30, "workouts": [{...}]}
  */
 'use strict';
@@ -52,6 +52,8 @@ async function runRecord(payload) {
     now: () => baseMs + Math.round(clockValue * 1000),
     clock: () => clockValue,
   });
+  // Recording only ever starts explicitly; the harness asks for it.
+  if (payload.start) await recorder.start(payload.start);
   const events = [];
   for (const step of payload.steps || []) {
     clockValue = step.at;

@@ -121,7 +121,7 @@ class WorkoutStore:
                 )
 
     # ------------------------------------------------------------------ writes
-    def create_workout(self, started_at: datetime, source: str = "auto") -> int:
+    def create_workout(self, started_at: datetime, source: str = "manual") -> int:
         with self._cursor() as cur:
             cur.execute(
                 "INSERT INTO workouts (started_at, date, source) VALUES (?, ?, ?)",
@@ -339,8 +339,7 @@ class WorkoutRecorder:
         self._now = now or (lambda: datetime.now().astimezone())
         self._clock = clock or time.monotonic
         self.workout_id: int | None = None
-        self.auto_paused = False
-        self._source = "auto"
+        self._source = "manual"
         self._started_at: datetime | None = None
         self._started_clock = 0.0
         self._last_sample_clock = 0.0
@@ -365,11 +364,7 @@ class WorkoutRecorder:
     def active(self) -> bool:
         return self.workout_id is not None
 
-    def reset_for_connection(self) -> None:
-        """A new bike connection is a new tracking opportunity."""
-        self.auto_paused = False
-
-    def start(self, source: str = "auto") -> dict[str, Any] | None:
+    def start(self, source: str = "manual") -> dict[str, Any] | None:
         if self.active:
             return self.summary()
         started = self._now()
@@ -391,15 +386,16 @@ class WorkoutRecorder:
         self.workout_id = self.store.create_workout(started, source=source)
         return self.summary()
 
-    def handle(self, metrics: dict[str, Any]) -> str | None:
-        """Feed one telemetry snapshot. Returns ``"started"`` on auto-start."""
-        event = None
+    def handle(self, metrics: dict[str, Any]) -> None:
+        """Feed one telemetry snapshot.
+
+        Recording never starts by itself: the rider presses Start, or a trainer
+        plan does it. Telemetry that arrives while nothing is recording is
+        ignored, so the dashboard never creates a session the rider did not ask
+        for.
+        """
         if not self.active:
-            moving = (metrics.get("cadence_rpm") or 0) > 0
-            if self.auto_paused or not moving:
-                return None
-            self.start(source="auto")
-            event = "started"
+            return None
 
         assert self.workout_id is not None
         cadence = metrics.get("cadence_rpm")
@@ -442,7 +438,6 @@ class WorkoutRecorder:
 
         if now - self._last_flush_clock >= FLUSH_INTERVAL_SECONDS and self._pending:
             self.checkpoint()
-        return event
 
     def checkpoint(self) -> None:
         if not self.active:

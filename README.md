@@ -4,7 +4,7 @@ A local-first reference implementation for connecting to an Echelon bike over BL
 observing notifications, attempting the publicly documented QZ direct challenge-response
 flow, and publishing normalized telemetry to a browser dashboard.
 
-The dashboard also keeps a local workout journal: rides are recorded automatically,
+The dashboard also keeps a local workout journal: rides you start are recorded,
 saved to SQLite, and charted across days with daily goals and trends.
 
 ## Important compatibility notes
@@ -229,8 +229,9 @@ changes. CSV export keeps `distance_km` and `avg_speed` (km/h) columns.
 
 ### How recording works
 
-- Recording starts automatically on the first telemetry showing movement (cadence above
-  zero), or immediately when you press **Start workout**.
+- Nothing is recorded until you press **Start workout** (or a trainer plan starts one).
+  Telemetry that arrives while no session is active is shown but not saved, so the app
+  never invents a ride you did not ask for.
 - One sample is stored every 5 seconds. The workout row is checkpointed every 30 seconds
   so a crash loses at most half a minute of samples.
 - A workout is saved when you press **Stop workout**, disconnect, or shut the server down.
@@ -238,7 +239,10 @@ changes. CSV export keeps `distance_km` and `avg_speed` (km/h) columns.
 - Bike elapsed time is used for duration when available, with wall-clock time as fallback.
   Distance is the delta of the bike's session distance, so a stale value from a previous
   ride does not inflate a new workout.
-- After a manual stop, auto-tracking stays paused until you start again or reconnect.
+- The Live page only shows the tracked session's elapsed time and distance. The bike keeps
+  its own counters running after a stop, so those are never used as a display fallback.
+- The last bike you connected is remembered and reconnected automatically when the browser
+  still has access to it.
 
 History lives in `data/echelon.db` (SQLite, created on first run). Override the location
 with the `ECHELON_DB` environment variable, for example:
@@ -277,29 +281,43 @@ works in every build — the browser/Web Bluetooth build, the AWS build, and `py
 - **Goals** — Endurance (long steady blocks), HIIT (short hard efforts), Tempo (sustained
   hard-but-controlled), Climb (big resistance, low cadence) and Recovery (gentle spinning).
 - **Lengths** — 10, 15, 20, 30, 45 or 60 minutes.
+- **Difficulty** — five levels that shift every target by ±2 resistance and ±3 rpm per step
+  (level 3 is the baseline). Chosen before the plan, and **Harder / Easier work mid-ride**:
+  the session is rebuilt at the new level from that moment on, cues included.
 - **Framing** — every plan opens with a warm-up and closes with a cool-down, and the work
   blocks alternate with rest blocks sized to the goal (30 s/45 s for HIIT, 5 min/1 min for
   endurance). The last block is trimmed so the plan lands exactly on the length you picked.
 - **Targets** — the live card shows the target resistance and cadence for the current block
   next to what the bike is actually reporting, coloured green when you are on target and
-  amber when you drift. It also shows the time left in the block, what is coming next, and
-  a plan map.
-- **Controls** — Pause, Skip block, End plan. Starting a plan also starts workout recording,
-  so the session lands in your history and trends like any other ride.
-- **Voice** — cue phrases are spoken at each block change, ten seconds before a hard block,
-  and halfway through long blocks.
+  amber when you drift. While you are under a target the card gets a small pumping arrow;
+  stay under for more than ~12 seconds and the trainer says something about it. It also
+  shows the time left in the block, what is coming next, and a plan map.
+- **Chart** — cadence and speed are drawn as two moving lines on one shared scale, the same
+  kind of sparkline the Ride screen uses, with a dashed line at the current cadence target.
+- **Controls** — Pause, Skip block, Easier, Harder, End plan. Starting a plan also starts
+  workout recording, so the session lands in your history and trends like any other ride.
+- **Summary** — when a plan finishes (or you end it early) the trainer shows the session
+  statistics: time, distance, average and max cadence, average resistance, and the share of
+  the session you spent on target. **Ride it again** starts the same plan; **Change plan**
+  goes back to the chooser.
+- **Voice** — the targets at each block change, encouragement through the block, and a full
+  **ten-to-one countdown** into every change.
 
 ### Voice
 
 Speech uses [Kokoro TTS](https://github.com/hexgrad/kokoro) (`kokoro-js`) running locally in
-the browser. The model is fetched once from a CDN (~80 MB, `q8`) and cached by the browser,
-so only the first plan of a session pays that cost. Cue phrases are a small closed set, so
-they are synthesised once up front and replayed from memory afterwards.
+a **Web Worker**. The model is ~80 MB of ONNX plus the WASM runtime, which is heavy enough to
+freeze the page if it runs on the main thread — so it never does. The download starts when you
+start your first plan and the interface stays responsive while it loads; until it is ready,
+cues use the built-in `speechSynthesis` voice. The label in the header shows which is active
+(`loading…`, `Kokoro`, `browser speech`).
 
-If the model cannot load — offline, blocked CDN, very old device — the trainer falls back to
-the built-in `speechSynthesis` voice and says so in the header (`Voice: browser speech`).
-**Mute** silences both; the choice is remembered per browser. The import, model load and
-synthesis each have timeouts so a stalled network cannot leave the trainer without a voice.
+Cue phrases come from rotating pools (24 encouragement lines, 10 rest lines, and separate
+under-target lines for cadence, resistance, both, and rest blocks) so a long plan does not
+repeat itself. Each line is synthesised once and replayed from memory for the rest of the
+session. If the worker cannot start at all — old browser, blocked CDN — the
+trainer falls back to `speechSynthesis` permanently. **Mute** silences both; the choice is
+remembered per browser.
 
 ### What the trainer does not do
 
@@ -428,9 +446,9 @@ and open `http://localhost:8080` on the phone.
 
 Click **Scan**; the browser's Bluetooth picker opens already filtered to Echelon devices — names
 starting with `ECH`, or anything advertising the bike's `0bf669f0-…` service. Choose your bike,
-then **Connect**. From there the flow is identical: init frames, the `F0 E0`
-challenge and response, activation, the 2-second keepalive, and automatic workout
-tracking.
+then **Connect** (or let the page reconnect to the bike you used last). From there the flow
+is identical: init frames, the `F0 E0` challenge and response, activation, the 2-second
+keepalive, and workout recording once you press **Start workout**.
 
 ### Limits you cannot code around
 

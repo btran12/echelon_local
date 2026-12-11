@@ -124,8 +124,6 @@ class BikeService:
             self.last_error = None
             self._unlock_attempted = False
             self._unlock_seen = False
-            if self.recorder:
-                self.recorder.reset_for_connection()
             self.device_address = address
             self.device_name = name
             self.latest = self.empty_metrics()
@@ -221,13 +219,7 @@ class BikeService:
             if self.latest["state"] == "streaming":
                 self.state = "streaming"
             if self.recorder:
-                recorder_event = self.recorder.handle(parsed)
-                if recorder_event == "started":
-                    workout = self.recorder.summary()
-                    self.event("Workout tracking started automatically.")
-                    asyncio.create_task(self.broadcast(
-                        {"type": "workout", "event": "started", "workout": workout}
-                    ))
+                self.recorder.handle(parsed)
             asyncio.create_task(self.broadcast({"type": "telemetry", "telemetry": self.latest.copy()}))
         asyncio.create_task(self.broadcast({"type": "status", "status": self.status()}))
 
@@ -251,7 +243,6 @@ class BikeService:
         if not self.recorder:
             return None
         summary = self.recorder.start(source="manual")
-        self.recorder.auto_paused = False
         self.event("Manual workout tracking started.")
         await self.broadcast({"type": "workout", "event": "started", "workout": summary})
         await self.broadcast({"type": "status", "status": self.status()})
@@ -260,7 +251,6 @@ class BikeService:
     async def stop_workout(self) -> dict[str, Any] | None:
         if not self.recorder:
             return None
-        self.recorder.auto_paused = True
         summary = self.recorder.stop()
         if summary:
             minutes, seconds = divmod(int(summary["duration_seconds"]), 60)

@@ -8,6 +8,7 @@
   const GOAL_KEY = 'echelon.goalMinutes';
   const UNITS_KEY = 'echelon.units';
   const THEME_KEY = 'echelon.theme';
+  const LAST_DEVICE_KEY = 'echelon.lastDevice';
   const KM_PER_MILE = 1.609344;
   // QZ's non-power-based speed relationship (km/h per rpm). The bike reports
   // neither speed nor power; the browser derives both from raw telemetry.
@@ -215,6 +216,8 @@
     startWorkout,
     stopWorkout,
     isConnected: () => Boolean(state.status && state.status.connected),
+    formatDistance: (km) => (km === null || km === undefined ? null : fmtNumber(convertDistance(km), 2)),
+    distanceUnit: () => distanceUnit(),
   };
 
   // ---------------------------------------------------------------- utilities
@@ -793,8 +796,8 @@
       button.disabled = state.status ? !state.status.connected : false;
       if (state.status && state.status.connected) {
         badge.className = 'badge';
-        badge.innerHTML = '<span class="badge-dot"></span>Auto tracking';
-        badge.title = 'Recording starts automatically when you pedal.';
+        badge.innerHTML = '<span class="badge-dot"></span>Ready to record';
+        badge.title = 'Press Start workout to record a session.';
       } else {
         badge.className = 'badge';
         badge.innerHTML = '<span class="badge-dot"></span>Not connected';
@@ -811,8 +814,6 @@
     const cadence = telemetry.cadence_rpm;
     const resistance = telemetry.resistance;
     const speed = estimateSpeedKph(cadence);
-    const distance = telemetry.distance_km;
-    const elapsed = telemetry.elapsed_seconds;
     const power = estimatePowerWatts(cadence, resistance);
 
     $('#speedUnit').textContent = speedUnit();
@@ -821,12 +822,7 @@
     setMetricNumber($('#cadenceValue'), cadence, 0);
     setMetricNumber($('#resistanceValue'), resistance, 0);
     setMetricNumber($('#speedValue'), speed === null || speed === undefined ? null : convertSpeed(speed), 1);
-    setMetricNumber($('#distanceValue'), distance === null || distance === undefined ? null : convertDistance(distance), 2);
     setMetricNumber($('#powerValue'), power, 0);
-    $('#elapsedValue').textContent = elapsed === null || elapsed === undefined
-      ? '—'
-      : fmtDuration(elapsed);
-    $('#elapsedSub').textContent = state.active ? 'tracked session time' : 'bike timer';
 
     $('#cadenceMeter').style.width = cadence ? `${Math.min(100, (cadence / 130) * 100)}%` : '0%';
     $('#resistanceMeter').style.width = resistance ? `${Math.min(100, (resistance / 32) * 100)}%` : '0%';
@@ -836,16 +832,16 @@
       const seen = new Date(telemetry.timestamp);
       $('#lastPacket').textContent = `Last packet ${seen.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
     }
-    const active = state.active || state.status?.workout;
-    if (active) {
-      const elapsedSeconds = Number(active.duration_seconds) || 0;
-      $('#liveTracked').textContent = fmtDuration(elapsedSeconds);
-      $('#elapsedValue').textContent = fmtDuration(elapsedSeconds);
-      $('#distanceSub').textContent = 'tracked session';
-      setMetricNumber($('#distanceValue'), convertDistance(active.distance_km), 2);
-    } else {
-      $('#liveTracked').textContent = '—';
-    }
+    const active = state.active || state.status?.workout || null;
+    // Elapsed time and distance belong to the recorded session only. The bike's
+    // own counters keep climbing after Stop workout, so falling back to them made
+    // a finished ride look like it was still running.
+    const trackedSeconds = active ? Number(active.duration_seconds) || 0 : null;
+    $('#elapsedValue').textContent = trackedSeconds === null ? '—' : fmtDuration(trackedSeconds);
+    $('#elapsedSub').textContent = trackedSeconds === null ? 'not recording' : 'tracked session time';
+    setMetricNumber($('#distanceValue'), active ? convertDistance(active.distance_km) : null, 2);
+    $('#distanceSub').textContent = active ? 'tracked session' : 'not recording';
+    $('#liveTracked').textContent = trackedSeconds === null ? '—' : fmtDuration(trackedSeconds);
   }
 
   // Metric-only ride screen: timer, power gauge, the remaining numbers, and a speed sparkline.
@@ -1027,7 +1023,7 @@
     setHidden($('#historyEmpty'), workouts.length > 0);
     $('#historyFoot').textContent = workouts.length
       ? `${workouts.length} most recent session${workouts.length === 1 ? '' : 's'} · click any row for the full chart`
-      : 'Sessions save automatically when a ride ends.';
+      : 'Sessions are saved when you press Stop or disconnect.';
 
     workouts.forEach((workout) => {
       const when = relativeDay(workout.started_at);
@@ -1342,7 +1338,7 @@
       state.livePoints = [];
       if (payload.workout) state.active = payload.workout;
       setHidden($('#liveEmpty'), false);
-      showToast(payload.workout?.source === 'manual' ? 'Workout tracking started' : 'Auto tracking started — ride on!', 'success');
+      showToast('Workout tracking started', 'success');
       fetchActive();
     } else if (payload.event === 'saved' || payload.event === 'stopped') {
       state.livePoints = [];
@@ -1409,6 +1405,7 @@
           address: option.value,
           name: option.dataset.name || option.textContent || 'Echelon',
         });
+        rememberDevice(option.value, option.dataset.name || option.textContent || 'Echelon');
         renderStatus(status);
         showToast('Connected. Waiting for telemetry…');
         state.livePoints = [];
@@ -1585,6 +1582,75 @@
     });
   }
 
+  // ------------------------------------------------------- remembering the bike
+  function rememberDevice(address, name) {
+    try {
+      localStorage.setItem(LAST_DEVICE_KEY, JSON.stringify({ address, name }));
+    } catch { /* private mode */ }
+  }
+
+  function lastDevice() {
+    try {
+      const raw = localStorage.getItem(LAST_DEVICE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.address ? parsed : null;
+    } catch { return null; }
+  }
+
+  function deviceOption(address) {
+    return $$('#deviceSelect option').find((option) => option.value === address) || null;
+  }
+
+  // Web Bluetooth resolves a remembered device asynchronously (through
+  // navigator.bluetooth.getDevices), so the picker can fill in after load.
+  async function waitForDeviceOption(address, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const option = deviceOption(address);
+      if (option) return option;
+      if (Date.now() >= deadline) return null;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+
+  // Reconnect to the bike used last time without showing a picker. Silently
+  // does nothing when no bike was saved or the browser no longer has access.
+  async function autoConnect() {
+    if (state.status && state.status.connected) return;
+    const last = lastDevice();
+    if (!last) return;
+    const option = await waitForDeviceOption(last.address, 5000);
+    if (!option) {
+      if (!window.__ECHELON_CLOUD__) {
+        addEvent({
+          level: 'info',
+          message: `${last.name || 'Last bike'} is not available — scan to reconnect.`,
+          timestamp: new Date().toISOString(),
+        });
+      }
+      return;
+    }
+    option.selected = true;
+    $('#deviceSelect').dispatchEvent(new Event('change'));
+    const button = $('#connectBtn');
+    const label = option.dataset.name || last.name || 'Echelon';
+    button.disabled = true;
+    button.textContent = 'Reconnecting…';
+    try {
+      const status = await api('/connect', 'POST', { address: option.value, name: label });
+      rememberDevice(option.value, label);
+      renderStatus(status);
+      showToast(`Reconnected to ${label}`);
+    } catch (error) {
+      addEvent({ level: 'info', message: `Auto-connect failed: ${error.message}`, timestamp: new Date().toISOString() });
+      fetchStatus();
+    } finally {
+      button.textContent = 'Connect';
+      button.disabled = !$('#deviceSelect').value;
+    }
+  }
+
   async function init() {
     applyTheme();
     syncUnitControls();
@@ -1600,6 +1666,7 @@
     const requestedWorkout = new URLSearchParams(location.search).get('workout');
     if (requestedWorkout) openDetail(requestedWorkout);
     drawLiveChart(true);
+    autoConnect();
   }
 
   document.addEventListener('DOMContentLoaded', init);

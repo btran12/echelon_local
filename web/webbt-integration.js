@@ -235,8 +235,17 @@ async function main() {
   check('websocket shim delivers telemetry', telemetryMessages.length > 0
     && telemetryMessages[telemetryMessages.length - 1].telemetry.cadence_rpm === 80, telemetryMessages.slice(-1));
 
+  // Recording is explicit: pedalling on its own must not create a session.
+  const beforeStart = await (await fakeWindow.fetch('/api/workout/active')).json();
+  check('pedalling alone does not start a workout', beforeStart.active === false, beforeStart);
+
+  const started = await (await fakeWindow.fetch('/api/workout/start', { method: 'POST' })).json();
+  check('start endpoint begins recording', started.ok === true && Boolean(started.workout), started);
+
+  peripheral.notify(TELEMETRY);
+  await sleep(120);
   const active = await (await fakeWindow.fetch('/api/workout/active')).json();
-  check('pedalling auto-starts a workout', active.active === true, active);
+  check('an explicit start records the ride', active.active === true, active);
 
   const workouts = await (await fakeWindow.fetch('/api/workouts?limit=10')).json();
   check('history endpoint answers', Array.isArray(workouts.workouts), workouts);

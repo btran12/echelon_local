@@ -139,7 +139,7 @@ class RecorderParityTests(unittest.TestCase):
         (32.0, {"cadence_rpm": 84, "resistance": 14, "distance_km": 0.7, "elapsed_seconds": 92}),
     ]
 
-    def python_run(self, path: Path) -> dict:
+    def python_run(self, path: Path, start: bool = True) -> dict:
         store = WorkoutStore(path)
         clock = [0.0]
         recorder = WorkoutRecorder(
@@ -147,6 +147,9 @@ class RecorderParityTests(unittest.TestCase):
             now=lambda: self.BASE + timedelta(seconds=clock[0]),
             clock=lambda: clock[0],
         )
+        # Recording is started explicitly: telemetry alone never begins a session.
+        if start:
+            recorder.start(source="manual")
         events = []
         for at, metrics in self.STEPS:
             clock[0] = at
@@ -171,6 +174,7 @@ class RecorderParityTests(unittest.TestCase):
         actual = run_js({
             "op": "record",
             "base_ms": int(self.BASE.timestamp() * 1000),
+            "start": "manual",
             "steps": [{"at": at, "metrics": metrics} for at, metrics in self.STEPS],
         })
 
@@ -189,6 +193,22 @@ class RecorderParityTests(unittest.TestCase):
         self.assertEqual(actual_csv[0], CSV_COLUMNS)
         self.assertEqual(actual_csv[1:], expected_csv)
 
+    def test_telemetry_alone_never_starts_a_session(self):
+        """Both recorders must ignore telemetry until something calls start()."""
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = self.python_run(Path(tmp) / "parity.db", start=False)
+
+        actual = run_js({
+            "op": "record",
+            "base_ms": int(self.BASE.timestamp() * 1000),
+            "steps": [{"at": at, "metrics": metrics} for at, metrics in self.STEPS],
+        })
+        self.assertIsNone(expected["summary"])
+        self.assertIsNone(actual["summary"])
+        self.assertEqual(expected["events"], actual["events"])
+        self.assertEqual([], expected["workouts"])
+        self.assertEqual(expected["workouts"], actual["workouts"])
+
     def test_short_session_is_discarded(self):
         steps = [
             (0.0, {"cadence_rpm": 70, "resistance": 5, "distance_km": 0.1, "elapsed_seconds": 10}),
@@ -197,6 +217,7 @@ class RecorderParityTests(unittest.TestCase):
         actual = run_js({
             "op": "record",
             "base_ms": int(self.BASE.timestamp() * 1000),
+            "start": "manual",
             "steps": [{"at": at, "metrics": metrics} for at, metrics in steps],
         })
         self.assertIsNone(actual["summary"])

@@ -65,7 +65,7 @@
             <span class="hint" id="lastPacket">No packets yet</span>
           </div>
           <div class="workout-controls">
-            <span class="badge" id="trackingBadge"><span class="badge-dot"></span>Auto tracking</span>
+            <span class="badge" id="trackingBadge"><span class="badge-dot"></span>Ready to record</span>
             <button class="btn" id="workoutBtn" type="button">Start workout</button>
           </div>
         </div>
@@ -188,40 +188,65 @@
     </div>
 
     <div class="card trainer-setup" id="trainerSetup">
-      <div class="card-head">
+      <div class="trainer-hero">
         <div>
           <h3>Your plan</h3>
           <span class="hint" id="trainerSummary">30 min</span>
         </div>
+        <div class="trainer-facts" id="trainerFacts"></div>
       </div>
       <div class="trainer-preview" id="trainerPreview" aria-hidden="true"></div>
+      <div class="trainer-preview-legend">
+        <span class="trainer-chip effort">Effort</span>
+        <span class="trainer-chip rest">Rest</span>
+        <span class="trainer-chip easy">Warm up / cool down</span>
+      </div>
       <p class="trainer-blurb" id="trainerBlurb"></p>
       <p class="trainer-label">Purpose</p>
       <div class="segmented" id="trainerGoals" role="group" aria-label="Purpose"></div>
       <p class="trainer-label">How long</p>
       <div class="segmented" id="trainerDuration" role="group" aria-label="Length"></div>
+      <p class="trainer-label">Difficulty <span class="trainer-level-caption" id="trainerLevelCaption">Standard</span></p>
+      <div class="segmented" id="trainerLevel" role="group" aria-label="Difficulty"></div>
       <div class="trainer-actions">
         <button class="btn primary" id="trainerStart" type="button">Start plan</button>
         <span class="hint" id="trainerHint">Connect the bike first, then start. Targets are read against the bike's own numbers.</span>
       </div>
     </div>
 
+    <div class="card trainer-done" id="trainerDone" hidden>
+      <div class="trainer-done-hero">
+        <span class="trainer-done-icon" aria-hidden="true">✓</span>
+        <div>
+          <h3 id="trainerDoneTitle">Session complete</h3>
+          <span class="hint" id="trainerDoneSub">Here is what you did.</span>
+        </div>
+      </div>
+      <div class="trainer-done-grid" id="trainerDoneStats"></div>
+      <div class="trainer-actions">
+        <button class="btn primary" id="trainerAgain" type="button">Ride it again</button>
+        <button class="btn ghost" id="trainerNewPlan" type="button">Change plan</button>
+      </div>
+    </div>
+
     <div class="trainer-session" id="trainerSession" hidden>
       <div class="card trainer-now">
-        <div class="card-head">
+        <div class="trainer-now-head">
           <span class="badge recording" id="trainerPhase">Warm up</span>
-          <span class="hint" id="trainerClock">0:00 / 0:00</span>
+          <span class="trainer-clock" id="trainerClock">0:00 / 0:00</span>
         </div>
         <div class="trainer-targets">
           <div class="trainer-target">
             <span class="trainer-target-value" id="trainerTargetResistance">—</span>
             <span class="trainer-target-label">resistance</span>
             <span class="trainer-actual" id="trainerActualResistance">now —</span>
+            <span class="trainer-push" aria-hidden="true"><span>↑</span><span>↑</span></span>
           </div>
           <div class="trainer-target">
             <span class="trainer-target-value" id="trainerTargetCadence">—</span>
             <span class="trainer-target-label">cadence rpm</span>
             <span class="trainer-actual" id="trainerActualCadence">now —</span>
+            <span class="trainer-push" aria-hidden="true"><span>↑</span><span>↑</span></span>
           </div>
         </div>
         <div class="trainer-progress" id="trainerProgress" role="progressbar" aria-label="Plan progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -231,9 +256,21 @@
           <span class="hint" id="trainerRemaining">—</span>
           <span class="hint" id="trainerNext">—</span>
         </div>
+        <div class="trainer-chart-panel">
+          <div class="trainer-chart-head">
+            <span class="trainer-chart-title">This session</span>
+            <div class="trainer-chart-legend">
+              <span class="trainer-legend cadence">Cadence <strong id="trainerChartCadence">—</strong></span>
+              <span class="trainer-legend speed">Speed <strong id="trainerChartSpeed">—</strong></span>
+            </div>
+          </div>
+          <canvas id="trainerChart" aria-label="Cadence and speed during this session"></canvas>
+        </div>
         <div class="trainer-actions">
           <button class="btn ghost" id="trainerPause" type="button">Pause</button>
           <button class="btn ghost" id="trainerSkip" type="button">Skip block</button>
+          <button class="btn ghost" id="trainerEasier" type="button">Easier</button>
+          <button class="btn ghost" id="trainerHarder" type="button">Harder</button>
           <button class="btn danger" id="trainerStop" type="button">End plan</button>
         </div>
       </div>
@@ -376,7 +413,7 @@
       <div class="empty-state" id="historyEmpty" hidden>
         <div class="empty-icon">◎</div>
         <strong>No workouts saved yet</strong>
-        <span>Connect the bike and start pedaling. Sessions are recorded automatically and saved when you disconnect or press Stop.</span>
+        <span>Connect the bike, then press Start workout. Sessions are saved when you press Stop or disconnect.</span>
       </div>
       <div class="list-foot" id="historyFoot"></div>
     </article>

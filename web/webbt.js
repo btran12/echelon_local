@@ -305,7 +305,6 @@
     sawTelemetry = false;
     notifiedCharacteristics.clear();
     bike.unlockSeen = false;
-    if (recorder) recorder.resetForConnection();
     bike.deviceAddress = address;
     bike.deviceName = name || 'Echelon';
     bike.latest = emptyMetrics();
@@ -453,13 +452,7 @@
         last_frame_hex: frameHex,
       };
       if (streaming) bike.state = 'streaming';
-      if (recorder) {
-        const outcome = await recorder.handle(parsed);
-        if (outcome === 'started') {
-          logEvent('Workout tracking started automatically.');
-          broadcast({ type: 'workout', event: 'started', workout: recorder.summary() });
-        }
-      }
+      if (recorder) await recorder.handle(parsed);
       broadcast({ type: 'telemetry', telemetry: { ...bike.latest } });
     }
     broadcast({ type: 'status', status: status() });
@@ -562,7 +555,6 @@
     await ready;
     if (!recorder) return null;
     const summary = await recorder.start('manual');
-    recorder.autoPaused = false;
     logEvent('Manual workout tracking started.');
     broadcast({ type: 'workout', event: 'started', workout: summary });
     broadcast({ type: 'status', status: status() });
@@ -572,7 +564,6 @@
   async function stopWorkout() {
     await ready;
     if (!recorder) return null;
-    recorder.autoPaused = true;
     const summary = await recorder.stop();
     if (summary) {
       const minutes = Math.floor(summary.duration_seconds / 60);

@@ -83,18 +83,14 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(stats["streak_days"], 2)
         self.assertEqual(stats["bests"]["farthest"]["distance_km"], 15)
 
-    def test_recorder_auto_start_and_save(self) -> None:
+    def test_recorder_records_after_manual_start(self) -> None:
         fake = FakeTime()
         recorder = WorkoutRecorder(self.store, now=fake.now, clock=fake.clock)
 
         self.assertIsNone(recorder.handle({"cadence_rpm": 0, "distance_km": 0}))
         self.assertFalse(recorder.active)
 
-        event = recorder.handle({
-            "cadence_rpm": 65, "speed_kph_estimate": 24.4, "resistance": 7,
-            "distance_km": 0.1, "elapsed_seconds": 1,
-        })
-        self.assertEqual(event, "started")
+        recorder.start(source="manual")
         self.assertTrue(recorder.active)
 
         for step in range(1, 8):
@@ -108,8 +104,9 @@ class StorageTests(unittest.TestCase):
         summary = recorder.stop()
         self.assertFalse(recorder.active)
         self.assertIsNotNone(summary)
-        self.assertEqual(summary["duration_seconds"], 35)
-        self.assertAlmostEqual(summary["distance_km"], 0.35)
+        self.assertEqual(summary["source"], "manual")
+        self.assertEqual(summary["duration_seconds"], 30)
+        self.assertAlmostEqual(summary["distance_km"], 0.30)
         self.assertGreaterEqual(summary["sample_count"], 2)
         self.assertIsNotNone(summary["avg_cadence"])
 
@@ -127,16 +124,14 @@ class StorageTests(unittest.TestCase):
         self.assertIsNone(summary)
         self.assertEqual(self.store.list_workouts()["total"], 0)
 
-    def test_recorder_pauses_auto_start(self) -> None:
-        fake = FakeTime()
-        recorder = WorkoutRecorder(self.store, now=fake.now, clock=fake.clock)
-        recorder.auto_paused = True
-        metric = {"cadence_rpm": 70, "distance_km": 1.0}
-        self.assertIsNone(recorder.handle(metric))
+    def test_pedalling_never_starts_a_workout(self) -> None:
+        """Telemetry only counts once the rider (or a trainer) presses Start."""
+        recorder = WorkoutRecorder(self.store)
+        metric = {"cadence_rpm": 70, "resistance": 9, "distance_km": 1.0}
+        for _ in range(20):
+            self.assertIsNone(recorder.handle(metric))
         self.assertFalse(recorder.active)
-        recorder.auto_paused = False
-        self.assertEqual(recorder.handle(metric), "started")
-        recorder.stop()
+        self.assertEqual(self.store.list_workouts()["total"], 0)
 
 
 if __name__ == "__main__":
