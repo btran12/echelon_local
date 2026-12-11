@@ -231,6 +231,19 @@ watch = newWatch();
 check('missing telemetry never nudges',
   nudgeAt(watch, 0, null, null) === null && nudgeAt(watch, 40, null, null) === null, watch);
 
+/* ------------------------------------------------- lines worth saying late */
+check('a countdown number may only be a beat late',
+  plans.speechStillUseful('count', 400) && !plans.speechStillUseful('count', 1500),
+  plans.SPEECH_BUDGET_MS.count);
+check('encouragement tolerates a short delay',
+  plans.speechStillUseful('cheer', 3000) && !plans.speechStillUseful('cheer', 9000),
+  plans.SPEECH_BUDGET_MS.cheer);
+check('block targets tolerate more delay than a countdown',
+  plans.speechStillUseful('target', 5000) && plans.SPEECH_BUDGET_MS.target > plans.SPEECH_BUDGET_MS.count,
+  plans.SPEECH_BUDGET_MS.target);
+check('an unknown line kind falls back to the encouragement budget',
+  plans.speechStillUseful('whatever', 3000) && !plans.speechStillUseful('whatever', 9000));
+
 const failures = checks.filter((item) => !item.ok);
 process.stdout.write(JSON.stringify({ ok: failures.length === 0, checks }, null, 2));
 if (failures.length) process.exitCode = 1;

@@ -319,6 +319,18 @@ session. If the worker cannot start at all — old browser, blocked CDN — the
 trainer falls back to `speechSynthesis` permanently. **Mute** silences both; the choice is
 remembered per browser.
 
+Speaking stays in step with the plan:
+
+- Lines wait in a queue and play **one at a time, in plan order**, instead of each new cue
+  cutting the previous one short.
+- A line that cannot start inside its own budget is **dropped rather than played late** —
+  countdown numbers get ~0.9 s, encouragement ~4.5 s, and a block's targets ~6 s. A number
+  read at the wrong second is worse than hearing nothing and watching the clock.
+- Countdown numerals are read a little **faster** (`playbackRate` 1.15, browser speech 1.25)
+  so all ten fit inside their ten seconds, and a number always interrupts a sentence.
+- Upcoming lines are synthesised **a minute ahead** of the plan, so playback hits the cache
+  instead of waiting on the model mid-block.
+
 ### What the trainer does not do
 
 It coaches, it does not control the bike. The dashboard never sends resistance commands (see

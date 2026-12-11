@@ -149,6 +149,16 @@
     (interval) => `resistance ${interval.resistance}, ${interval.cadence} rpm on the legs`,
   ];
 
+  // How long after its due moment a spoken line is still worth saying. A
+  // countdown number read late is worse than silence, encouragement can wait a
+  // few seconds, and a block's targets are worth a little more slack.
+  const SPEECH_BUDGET_MS = { count: 900, target: 6000, cheer: 4500 };
+
+  function speechStillUseful(kind, waitedMs) {
+    const budget = SPEECH_BUDGET_MS[kind];
+    return Number(waitedMs) <= (budget === undefined ? SPEECH_BUDGET_MS.cheer : budget);
+  }
+
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
   const mean = (values) => (values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null);
@@ -376,6 +386,8 @@
     summarise,
     computeSessionStats,
     pushDecision,
+    speechStillUseful,
+    SPEECH_BUDGET_MS,
     PUSH_AFTER_SECONDS,
     PUSH_COOLDOWN_SECONDS,
     levelInfo,
@@ -394,8 +406,11 @@
   const TICK_MS = 250;
   const CHART_POINTS = 600;
   const KMH_PER_RPM = 0.37497622;
-  // Lines pre-synthesised at the start of a plan; the rest are generated on demand.
-  const MAX_WARM_TEXTS = 36;
+  // Lines are generated a minute ahead of the plan so playback hits the cache.
+  const PREFETCH_AHEAD_SECONDS = 60;
+  const SPEECH_MAX_QUEUE = 8;
+  // Hard stop for a line whose audio never reports that it finished.
+  const SPEECH_MAX_LINE_MS = 15000;
 
   const session = {
     goal: 'endurance',
@@ -410,6 +425,7 @@
     distanceStart: null,
     distanceEnd: null,
     lastSampleSecond: -1,
+    justSkipped: false,
     watch: { cadenceSince: null, resistanceSince: null, lastAt: -999, line: 0 },
   };
 
@@ -484,9 +500,12 @@ function encodeWav(audio) {
     seq: 0,
     pending: new Map(),
     cache: new Map(),
-    audio: null,
+    fetching: false,
     loadPromise: null,
   };
+
+  // The playback queue: one line at a time, in plan order.
+  const speech = { queue: [], current: null, guard: null, audio: null, log: [] };
 
   const dom = {};
   const $ = (selector) => document.querySelector(selector);
@@ -599,26 +618,143 @@ function encodeWav(audio) {
     return voice.loadPromise;
   }
 
-  function browserSpeak(text) {
+  function browserLine(item) {
     try {
-      if (!window.speechSynthesis) return;
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 1.02;
+      if (!window.speechSynthesis) {
+        endLine(item);
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(item.text);
+      // Numbers get a brisker read so each one fits inside its own second.
+      utterance.rate = item.kind === 'count' ? 1.25 : 1.02;
       utterance.pitch = 1;
+      utterance.onend = () => endLine(item);
+      utterance.onerror = () => endLine(item);
       window.speechSynthesis.speak(utterance);
-    } catch (error) { /* no speech engine */ }
+    } catch (error) {
+      endLine(item);
+    }
   }
 
-  function playUrl(url, text) {
+  function playLine(url, item) {
+    // A line that was cut while its audio was being prepared stays silent.
+    if (speech.current !== item) return;
     try {
-      if (voice.audio) voice.audio.pause();
+      if (speech.audio) {
+        try { speech.audio.pause(); } catch (error) { /* already stopped */ }
+      }
       const audio = new Audio(url);
-      voice.audio = audio;
-      audio.play().catch(() => browserSpeak(text));
+      if (item.kind === 'count') audio.playbackRate = 1.15;
+      speech.audio = audio;
+      audio.onended = () => endLine(item);
+      audio.onerror = () => { endLine(item); browserLine(item); };
+      audio.play().catch(() => { endLine(item); browserLine(item); });
     } catch (error) {
-      browserSpeak(text);
+      endLine(item);
+      browserLine(item);
     }
+  }
+
+  function startLine(item) {
+    const cached = voice.cache.get(item.text);
+    if (cached) {
+      playLine(cached, item);
+      return;
+    }
+    if (voice.mode === 'kokoro') {
+      // Synthesising now would land the line late, and a countdown read late is
+      // worse than no countdown at all: the clock on screen carries those.
+      if (item.kind === 'count') {
+        endLine(item);
+        return;
+      }
+      synthesize(item.text)
+        .then((url) => playLine(url, item))
+        .catch(() => browserLine(item));
+      return;
+    }
+    browserLine(item);
+  }
+
+  /** Stop whatever is playing without touching the queue. */
+  function stopPlayback() {
+    const item = speech.current;
+    if (speech.audio) {
+      try { speech.audio.pause(); } catch (error) { /* already stopped */ }
+    }
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    if (item) endLine(item);
+  }
+
+  function endLine(item) {
+    if (speech.current !== item) return;
+    speech.current = null;
+    clearTimeout(speech.guard);
+    pumpSpeech();
+  }
+
+  function remember(entry) {
+    speech.log.push(entry);
+    if (speech.log.length > 60) speech.log.shift();
+  }
+
+  /** Insert by urgency so a block's targets are not stuck behind chatter. */
+  function enqueue(item) {
+    const priority = speechPriority(item.kind);
+    let index = speech.queue.findIndex((entry) => speechPriority(entry.kind) > priority);
+    if (index === -1) index = speech.queue.length;
+    speech.queue.splice(index, 0, item);
+  }
+
+  function speechPriority(kind) {
+    if (kind === 'count') return 0;
+    if (kind === 'target') return 1;
+    return 2;
+  }
+
+  /**
+   * Play the next line that is still worth saying. Lines leave the queue in
+   * plan order: a line that could not start inside its own budget is dropped
+   * instead of arriving seconds late, out of step with the session.
+   */
+  function pumpSpeech() {
+    if (speech.current) return;
+    const next = speech.queue.shift();
+    if (!next) return;
+    const waited = Date.now() - next.queuedAt;
+    if (!speechStillUseful(next.kind, waited)) {
+      remember({ text: next.text, kind: next.kind, waited, dropped: true });
+      pumpSpeech();
+      return;
+    }
+    speech.current = next;
+    remember({ text: next.text, kind: next.kind, waited, dropped: false });
+    speech.guard = setTimeout(() => endLine(next), SPEECH_MAX_LINE_MS);
+    startLine(next);
+  }
+
+  /**
+   * Queue a line. `kind` decides how late it may be: countdown numbers own
+   * their second, encouragement can wait, block targets get a little slack.
+   */
+  function speak(text, options) {
+    if (session.muted || !text) return;
+    const opts = options || {};
+    const kind = opts.kind || 'cheer';
+    const item = { text, kind, queuedAt: Date.now() };
+    if (kind === 'count') {
+      // A number owns its second: drop queued chatter so the beat is not lost.
+      speech.queue = speech.queue.filter((entry) => entry.kind === 'count');
+    }
+    enqueue(item);
+    // Numbers are read at a brisker rate, so cutting the previous one keeps
+    // every number starting on its own second instead of drifting behind it.
+    if (kind === 'count' && speech.current) stopPlayback();
+    if (speech.queue.length > SPEECH_MAX_QUEUE) {
+      const chatter = speech.queue.findIndex((entry) => entry.kind === 'cheer');
+      if (chatter !== -1) speech.queue.splice(chatter, 1);
+    }
+    pumpSpeech();
   }
 
   function synthesize(text) {
@@ -631,43 +767,32 @@ function encodeWav(audio) {
     });
   }
 
-  function speak(text) {
-    if (session.muted || !text) return;
-    const cached = voice.cache.get(text);
-    if (cached) {
-      playUrl(cached, text);
-      return;
+  /**
+   * Generate the lines that are about to be needed, so playback hits the cache
+   * instead of waiting on the model. Runs one line at a time, in the background.
+   */
+  function prefetchCues(run, elapsed) {
+    if (voice.fetching || voice.mode !== 'kokoro' || session.muted) return;
+    const texts = [];
+    for (let index = run.nextCue; index < run.cues.length; index += 1) {
+      const cue = run.cues[index];
+      if (cue.at > elapsed + PREFETCH_AHEAD_SECONDS) break;
+      if (!voice.cache.has(cue.text) && !texts.includes(cue.text)) texts.push(cue.text);
     }
-    if (voice.mode === 'kokoro') {
-      synthesize(text).then((url) => playUrl(url, text)).catch(() => browserSpeak(text));
-      return;
-    }
-    browserSpeak(text);
-  }
-
-  function cueTexts(plan) {
-    const texts = ['Session complete. Great work.'];
-    buildCues(plan).forEach((cue) => {
-      if (!texts.includes(cue.text)) texts.push(cue.text);
-    });
-    return texts.slice(0, MAX_WARM_TEXTS);
-  }
-
-  async function warmVoice(plan) {
-    await ensureVoice();
-    if (voice.mode !== 'kokoro') return;
-    const texts = cueTexts(plan);
-    let done = 0;
-    for (const text of texts) {
-      if (!voice.cache.has(text)) {
+    if (!texts.length) return;
+    voice.fetching = true;
+    (async () => {
+      for (const text of texts) {
         try {
           await synthesize(text);
-        } catch (error) { /* fall back per cue */ }
+        } catch (error) {
+          break;
+        }
       }
-      done += 1;
-      if (!session.muted && session.run) setVoiceLabel(`Voice: preparing ${done}/${texts.length}`);
-    }
-    setVoiceLabel();
+    })().finally(() => {
+      voice.fetching = false;
+      if (!session.muted && session.run) setVoiceLabel();
+    });
   }
 
   /* ----------------------------------------------------------- plan setup */
@@ -761,6 +886,7 @@ function encodeWav(audio) {
     session.distanceStart = null;
     session.distanceEnd = null;
     session.lastSampleSecond = -1;
+    session.justSkipped = false;
     session.watch = { cadenceSince: null, resistanceSince: null, lastAt: -999, line: 0 };
 
     session.run = {
@@ -781,12 +907,18 @@ function encodeWav(audio) {
     if (dom.hint) dom.hint.textContent = 'Following the plan. Targets update automatically.';
 
     const hooks = bridge();
-    if (hooks && !hooks.isConnected()) speak('No bike connected. Follow the targets on screen.');
+    if (hooks && !hooks.isConnected()) {
+      // The first block is announced on this tick; the warning follows so it
+      // cannot delay the targets the rider needs to hear.
+      setTimeout(() => {
+        if (session.run) speak('No bike connected. Follow the targets on screen.', { kind: 'cheer' });
+      }, 600);
+    }
     if (hooks) hooks.startWorkout();
 
     session.run.timer = setInterval(tick, TICK_MS);
     tick();
-    warmVoice(planIn).catch(() => {});
+    ensureVoice().then(() => { if (session.run) prefetchCues(session.run, elapsedSeconds()); });
   }
 
   function tick() {
@@ -801,14 +933,18 @@ function encodeWav(audio) {
     renderSession(elapsed, at);
     drawChart();
     watchTargets(elapsed, at);
+    prefetchCues(run, elapsed);
 
     while (run.nextCue < run.cues.length) {
       const cue = run.cues[run.nextCue];
       if (cue.at > elapsed) break;
       run.nextCue += 1;
-      // Do not replay cues that a Skip jumped over.
-      if (cue.at >= elapsed - 1) speak(cue.text);
+      // Do not replay cues that a Skip jumped over. A skip lands exactly on a
+      // block boundary, so nothing from the block behind it is still wanted.
+      const grace = session.justSkipped ? 0 : 1;
+      if (cue.at >= elapsed - grace) speak(cue.text, { kind: cue.kind });
     }
+    session.justSkipped = false;
   }
 
   function targetClass(actual, target, tolerance) {
@@ -883,7 +1019,7 @@ function encodeWav(audio) {
       cadence: num(session.telemetry.cadence_rpm),
       resistance: num(session.telemetry.resistance),
     });
-    if (line) speak(line);
+    if (line) speak(line, { kind: 'cheer' });
   }
 
   function renderSession(elapsed, at) {
@@ -941,7 +1077,12 @@ function encodeWav(audio) {
     clearInterval(run.timer);
     session.run = null;
 
-    if (completed) speak('Session complete. Great work.');
+    if (completed) {
+      speech.queue.length = 0;
+      speak('Session complete. Great work.', { kind: 'target' });
+    } else {
+      silence();
+    }
     const hooks = bridge();
     if (hooks) hooks.stopWorkout();
 
@@ -1024,6 +1165,9 @@ function encodeWav(audio) {
       return;
     }
     run.startedAt -= at.remaining * 1000;
+    // The queue belongs to the block that was just skipped.
+    silence();
+    session.justSkipped = true;
     tick();
   }
 
@@ -1038,7 +1182,7 @@ function encodeWav(audio) {
     run.nextCue = 0;
     const at = stateAt(run.plan, elapsed);
     renderBars(dom.bars, run.plan, at ? at.index : 0);
-    if (announce && at) speak(`Level ${session.level}. ${cueForInterval(at.interval)}`);
+    if (announce && at) speak(`Level ${session.level}. ${cueForInterval(at.interval)}`, { kind: 'target' });
     tick();
   }
 
@@ -1197,14 +1341,19 @@ function encodeWav(audio) {
 
   /* ---------------------------------------------------------------- mount */
 
+  /** Drop everything queued and stop the line that is playing. */
+  function silence() {
+    speech.queue.length = 0;
+    stopPlayback();
+  }
+
   function toggleMute() {
     session.muted = !session.muted;
     if (dom.mute) {
       dom.mute.setAttribute('aria-pressed', String(session.muted));
       dom.mute.textContent = session.muted ? 'Unmute' : 'Mute';
     }
-    if (session.muted && window.speechSynthesis) window.speechSynthesis.cancel();
-    if (session.muted && voice.audio) voice.audio.pause();
+    if (session.muted) silence();
     savePrefs();
     setVoiceLabel();
   }
@@ -1316,6 +1465,7 @@ function encodeWav(audio) {
     redraw: drawChart,
     get running() { return Boolean(session.run); },
     _session: session,
+    _speech: speech,
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
