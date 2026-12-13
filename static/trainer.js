@@ -306,7 +306,11 @@
       if (interval.kind === 'work' || interval.kind === 'warmup') {
         const marks = [];
         if (interval.seconds >= 25) marks.push(Math.round(interval.seconds * 0.35));
-        for (let mark = 75; mark < interval.seconds - 15; mark += 55) marks.push(mark);
+        // The 35% mark and the fixed 75 s mark can land within a second of
+        // each other on medium blocks; keep the spoken lines well apart.
+        for (let mark = 75; mark < interval.seconds - 15; mark += 55) {
+          if (marks.every((existing) => Math.abs(mark - existing) >= 12)) marks.push(mark);
+        }
         marks.forEach((mark) => {
           cues.push({ at: at + mark, text: ENCOURAGEMENTS[phrase++ % ENCOURAGEMENTS.length], kind: 'cheer' });
         });
@@ -406,11 +410,14 @@
   const TICK_MS = 250;
   const CHART_POINTS = 600;
   const KMH_PER_RPM = 0.37497622;
-  // Lines are generated a minute ahead of the plan so playback hits the cache.
-  const PREFETCH_AHEAD_SECONDS = 60;
+  // Lines are generated well ahead of the plan so playback hits the cache.
+  const PREFETCH_AHEAD_SECONDS = 120;
   const SPEECH_MAX_QUEUE = 8;
-  // Hard stop for a line whose audio never reports that it finished.
+  // Hard stop for a line whose audio never reports that it finished. A number
+  // that is still "playing" a second later would hold up the countdown behind
+  // it, so counts get a much shorter leash than sentences.
   const SPEECH_MAX_LINE_MS = 15000;
+  const SPEECH_COUNT_GUARD_MS = 1500;
 
   const session = {
     goal: 'endurance',
@@ -664,10 +671,18 @@ function encodeWav(audio) {
       return;
     }
     if (voice.mode === 'kokoro') {
-      // Synthesising now would land the line late, and a countdown read late is
-      // worse than no countdown at all: the clock on screen carries those.
+      // Synthesising now would land the line late. A countdown read late is
+      // worse than no countdown at all (the clock carries those), and a block's
+      // targets must not wait on the model: speak them with the instant browser
+      // voice, and cache the Kokoro version for the next time the phrase comes
+      // around.
       if (item.kind === 'count') {
         endLine(item);
+        return;
+      }
+      if (item.kind === 'target') {
+        browserLine(item);
+        synthesize(item.text).catch(() => {});
         return;
       }
       synthesize(item.text)
@@ -715,15 +730,16 @@ function encodeWav(audio) {
   }
 
   /**
-   * Play the next line that is still worth saying. Lines leave the queue in
-   * plan order: a line that could not start inside its own budget is dropped
-   * instead of arriving seconds late, out of step with the session.
+   * Play the next line that is still worth saying. Lines leave the queue by
+   * urgency, and lateness is measured from the plan second the line was
+   * written for: a line that could not start inside its own budget is dropped
+   * instead of arriving out of step with the timeline on screen.
    */
   function pumpSpeech() {
     if (speech.current) return;
     const next = speech.queue.shift();
     if (!next) return;
-    const waited = Date.now() - next.queuedAt;
+    const waited = Date.now() - next.dueAt;
     if (!speechStillUseful(next.kind, waited)) {
       remember({ text: next.text, kind: next.kind, waited, dropped: true });
       pumpSpeech();
@@ -731,27 +747,53 @@ function encodeWav(audio) {
     }
     speech.current = next;
     remember({ text: next.text, kind: next.kind, waited, dropped: false });
-    speech.guard = setTimeout(() => endLine(next), SPEECH_MAX_LINE_MS);
+    const guard = next.kind === 'count' ? SPEECH_COUNT_GUARD_MS : SPEECH_MAX_LINE_MS;
+    speech.guard = setTimeout(() => {
+      // Only cut the line this guard was armed for; playback moved on already
+      // if the engine reported its end first.
+      if (speech.current === next) stopPlayback();
+    }, guard);
     startLine(next);
   }
 
   /**
-   * Queue a line. `kind` decides how late it may be: countdown numbers own
-   * their second, encouragement can wait, block targets get a little slack.
+   * Queue a line. `kind` decides how late it may be, `at` is the plan second it
+   * belongs to, and `elapsed` is where the session is now. Lateness is counted
+   * from the plan second, not from the moment the queue picked the line up: a
+   * stalled tick would otherwise enqueue a burst of old cues that all looked
+   * fresh and play seconds or minutes behind the block the map is showing.
    */
   function speak(text, options) {
     if (session.muted || !text) return;
     const opts = options || {};
     const kind = opts.kind || 'cheer';
-    const item = { text, kind, queuedAt: Date.now() };
+    const elapsed = Number(opts.elapsed);
+    const at = Number(opts.at);
+    const lateness = Number.isFinite(elapsed) && Number.isFinite(at)
+      ? Math.max(0, (elapsed - at) * 1000)
+      : 0;
+    const item = {
+      text,
+      kind,
+      at: Number.isFinite(at) ? at : null,
+      dueAt: Date.now() - lateness,
+    };
     if (kind === 'count') {
       // A number owns its second: drop queued chatter so the beat is not lost.
       speech.queue = speech.queue.filter((entry) => entry.kind === 'count');
+    } else if (kind === 'target') {
+      // A block change outranks whatever the block behind it still had to say.
+      speech.queue = speech.queue.filter((entry) => entry.dueAt >= item.dueAt - 250);
     }
     enqueue(item);
     // Numbers are read at a brisker rate, so cutting the previous one keeps
     // every number starting on its own second instead of drifting behind it.
     if (kind === 'count' && speech.current) stopPlayback();
+    // Do not let a sentence from the block that just ended blur the targets of
+    // the one the plan map is now showing.
+    else if (kind === 'target' && speech.current && speech.current.dueAt < item.dueAt - 250) {
+      stopPlayback();
+    }
     if (speech.queue.length > SPEECH_MAX_QUEUE) {
       const chatter = speech.queue.findIndex((entry) => entry.kind === 'cheer');
       if (chatter !== -1) speech.queue.splice(chatter, 1);
@@ -769,17 +811,86 @@ function encodeWav(audio) {
     });
   }
 
+  /* ------------------------------------------------------------- block cues */
+
+  const sound = { context: null };
+
+  function audioContext() {
+    if (sound.context) return sound.context;
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return null;
+    try {
+      sound.context = new Ctor();
+    } catch (error) {
+      return null;
+    }
+    return sound.context;
+  }
+
+  /** One soft sine note, scheduled on the audio clock. */
+  function note(context, frequency, at, duration, volume) {
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(frequency, at);
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(volume, at + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + duration);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start(at);
+    oscillator.stop(at + duration + 0.02);
+  }
+
+  /**
+   * Audible bookmarks for the plan map: two rising notes at the start of the
+   * plan, a low-then-high pair on every block change (the end of one block and
+   * the start of the next), and a falling pair when the plan ends. They are
+   * synthesised with Web Audio, so they never wait on the TTS model.
+   */
+  function playBlockSound(kind) {
+    if (session.muted) return;
+    const context = audioContext();
+    if (!context) return;
+    try {
+      if (context.state === 'suspended') context.resume().catch(() => {});
+      const at = context.currentTime + 0.01;
+      if (kind === 'start') {
+        note(context, 659.25, at, 0.10, 0.16);
+        note(context, 987.77, at + 0.11, 0.16, 0.16);
+      } else if (kind === 'end') {
+        note(context, 659.25, at, 0.12, 0.16);
+        note(context, 440, at + 0.13, 0.24, 0.15);
+      } else {
+        note(context, 493.88, at, 0.09, 0.15);
+        note(context, 783.99, at + 0.10, 0.14, 0.16);
+      }
+    } catch (error) { /* audio unavailable */ }
+  }
+
   /**
    * Generate the lines that are about to be needed, so playback hits the cache
    * instead of waiting on the model. Runs one line at a time, in the background.
+   * Block targets and countdown numbers are pinned to an instant and cannot be
+   * replayed, so every one of them is warmed for the whole plan; there are only
+   * a handful of distinct sentences and numerals. Chatter is warmed just ahead
+   * of its mark.
    */
   function prefetchCues(run, elapsed) {
     if (voice.fetching || voice.mode !== 'kokoro' || session.muted) return;
     const texts = [];
+    const add = (text) => {
+      if (!text || voice.cache.has(text) || texts.includes(text)) return;
+      texts.push(text);
+    };
+    for (let index = run.nextCue; index < run.cues.length; index += 1) {
+      const cue = run.cues[index];
+      if (cue.kind === 'target' || cue.kind === 'count') add(cue.text);
+    }
     for (let index = run.nextCue; index < run.cues.length; index += 1) {
       const cue = run.cues[index];
       if (cue.at > elapsed + PREFETCH_AHEAD_SECONDS) break;
-      if (!voice.cache.has(cue.text) && !texts.includes(cue.text)) texts.push(cue.text);
+      add(cue.text);
     }
     if (!texts.length) return;
     voice.fetching = true;
@@ -895,6 +1006,7 @@ function encodeWav(audio) {
       plan: planIn,
       cues: buildCues(planIn),
       nextCue: 0,
+      blockIndex: -1,
       startedAt: Date.now(),
       pausedMs: 0,
       pausedAt: null,
@@ -932,6 +1044,12 @@ function encodeWav(audio) {
       return;
     }
     const at = stateAt(run.plan, elapsed);
+    if (at && at.index !== run.blockIndex) {
+      // The plan map has moved to a new block: mark the end of the old one and
+      // the start of the new one with a sound the rider cannot miss.
+      playBlockSound(run.blockIndex < 0 ? 'start' : 'boundary');
+      run.blockIndex = at.index;
+    }
     renderSession(elapsed, at);
     drawChart();
     watchTargets(elapsed, at);
@@ -944,7 +1062,7 @@ function encodeWav(audio) {
       // Do not replay cues that a Skip jumped over. A skip lands exactly on a
       // block boundary, so nothing from the block behind it is still wanted.
       const grace = session.justSkipped ? 0 : 1;
-      if (cue.at >= elapsed - grace) speak(cue.text, { kind: cue.kind });
+      if (cue.at >= elapsed - grace) speak(cue.text, { kind: cue.kind, at: cue.at, elapsed });
     }
     session.justSkipped = false;
   }
@@ -1068,7 +1186,12 @@ function encodeWav(audio) {
     }
     if (dom.chartCadence) dom.chartCadence.textContent = cadence === null ? '—' : `${cadence} rpm`;
     if (dom.chartSpeed) {
-      dom.chartSpeed.textContent = cadence === null ? '—' : `${(cadence * KMH_PER_RPM).toFixed(1)} km/h`;
+      const hooks = bridge();
+      const kmh = cadence === null ? null : cadence * KMH_PER_RPM;
+      const value = kmh === null ? null
+        : (hooks && hooks.formatSpeed ? hooks.formatSpeed(kmh) : kmh.toFixed(1));
+      const unit = hooks && hooks.speedUnit ? hooks.speedUnit() : 'km/h';
+      dom.chartSpeed.textContent = value === null ? '—' : `${value} ${unit}`;
     }
   }
 
@@ -1080,8 +1203,11 @@ function encodeWav(audio) {
     session.run = null;
 
     if (completed) {
+      // Close the plan map with the same kind of audible bookmark it opened
+      // with, then the spoken wrap-up.
+      playBlockSound('end');
       speech.queue.length = 0;
-      speak('Session complete. Great work.', { kind: 'target' });
+      speak('Session complete. Great work.', { kind: 'cheer' });
     } else {
       silence();
     }

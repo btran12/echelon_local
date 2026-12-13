@@ -302,7 +302,8 @@ works in every build — the browser/Web Bluetooth build, the AWS build, and `py
   the session you spent on target. **Ride it again** starts the same plan; **Change plan**
   goes back to the chooser.
 - **Voice** — the targets at each block change, encouragement through the block, and a full
-  **ten-to-one countdown** into every change.
+  **ten-to-one countdown** into every change. A short two-note chime marks the start and end of
+  every block on the plan map, so a block change is audible even before the first word.
 
 ### Voice
 
@@ -324,13 +325,18 @@ Speaking stays in step with the plan:
 
 - Lines wait in a queue and play **one at a time, in plan order**, instead of each new cue
   cutting the previous one short.
+- Lateness is measured from the **plan second a line belongs to**, not from when the queue
+  picked it up, so a stalled tab cannot replay a burst of old cues behind the block on screen.
+  A block's targets also cut off whatever the previous block was still saying.
 - A line that cannot start inside its own budget is **dropped rather than played late** —
   countdown numbers get ~0.9 s, encouragement ~4.5 s, and a block's targets ~6 s. A number
   read at the wrong second is worse than hearing nothing and watching the clock.
 - Countdown numerals are read a little **faster** (`playbackRate` 1.15, browser speech 1.25)
   so all ten fit inside their ten seconds, and a number always interrupts a sentence.
-- Upcoming lines are synthesised **a minute ahead** of the plan, so playback hits the cache
-  instead of waiting on the model mid-block.
+- Every block target and countdown numeral is synthesised **up front**, and the next two
+  minutes of chatter are kept warm, so playback hits the cache instead of waiting on the
+  model mid-block. An uncached target falls back to the instant browser voice rather than
+  arriving seconds late.
 
 ### What the trainer does not do
 

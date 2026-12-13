@@ -5,11 +5,15 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const GOAL_KEY = 'echelon.goalMinutes';
   const UNITS_KEY = 'echelon.units';
   const THEME_KEY = 'echelon.theme';
   const LAST_DEVICE_KEY = 'echelon.lastDevice';
   const KM_PER_MILE = 1.609344;
+  // The calendar keeps a year of daily totals, and the trend chart is a slice
+  // of the same payload, so changing the range never needs another request.
+  const CALENDAR_DAYS = 365;
   // QZ's non-power-based speed relationship (km/h per rpm). The bike reports
   // neither speed nor power; the browser derives both from raw telemetry.
   const KMH_PER_RPM = 0.37497622;
@@ -27,6 +31,8 @@
     trendMetric: 'minutes',
     trendDays: 30,
     trendHover: null,
+    calendarMonth: null,
+    calendarSelected: null,
     detail: null,
     detailMetric: 'cadence',
     goalMinutes: clampGoal(localStorage.getItem(GOAL_KEY) || 30),
@@ -221,6 +227,8 @@
     isConnected: () => Boolean(state.status && state.status.connected),
     formatDistance: (km) => (km === null || km === undefined ? null : fmtNumber(convertDistance(km), 2)),
     distanceUnit: () => distanceUnit(),
+    formatSpeed: (kmh) => (kmh === null || kmh === undefined ? null : fmtNumber(convertSpeed(kmh), 1)),
+    speedUnit: () => speedUnit(),
   };
 
   // ---------------------------------------------------------------- utilities
@@ -710,10 +718,14 @@
     renderLiveFooter();
   }
 
+  function trendDaily() {
+    const daily = state.stats?.daily || [];
+    return daily.length > state.trendDays ? daily.slice(-state.trendDays) : daily;
+  }
+
   function drawTrendChart() {
     if (!state.stats) return;
-    const daily = state.stats.daily;
-    const hasData = drawBarChart($('#trendChart'), daily, state.trendMetric, state.trendHover);
+    const hasData = drawBarChart($('#trendChart'), trendDaily(), state.trendMetric, state.trendHover);
     setHidden($('#trendEmpty'), hasData);
   }
 
@@ -1021,6 +1033,195 @@
     $('#trendLegend').textContent = titles[state.trendMetric][1];
     $('#trendHint').textContent = `Last ${state.trendDays} days`;
     drawTrendChart();
+    renderCalendar();
+  }
+
+  /* --------------------------------------------------------------- calendar */
+
+  function monthStart(date) {
+    return new Date(date.getFullYear(), date.getMonth(), 1);
+  }
+
+  function sameMonth(a, b) {
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth();
+  }
+
+  // Intl.Locale carries the regional first day of the week (1 = Monday, 7 = Sunday).
+  function calendarWeekStart() {
+    try {
+      const locale = new Intl.Locale(navigator.language);
+      const info = locale.weekInfo || (typeof locale.getWeekInfo === 'function' ? locale.getWeekInfo() : null);
+      if (info && Number.isInteger(info.firstDay)) return info.firstDay % 7;
+    } catch { /* fall through */ }
+    return 0;
+  }
+
+  function calendarBounds() {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const daily = state.stats?.daily || [];
+    const earliest = daily.length ? parseDateOnly(daily[0].date) : today;
+    return { earliest, today, min: monthStart(earliest), max: monthStart(today) };
+  }
+
+  // Four intensity steps, split by minutes ridden on the day.
+  function dayLevel(row) {
+    if (!row || !row.workouts) return 0;
+    const minutes = Number(row.minutes) || 0;
+    if (minutes < 15) return 1;
+    if (minutes < 30) return 2;
+    if (minutes < 60) return 3;
+    return 4;
+  }
+
+  function calendarDayLabel(date, row, available) {
+    const title = date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+    if (!available) return `${title}: no data`;
+    if (!row || !row.workouts) return `${title}: no workout`;
+    const rides = `${row.workouts} ride${row.workouts === 1 ? '' : 's'}`;
+    return `${title}: ${rides}, ${fmtNumber(row.minutes, 0)} minutes, ${fmtDistance(row.distance_km, 1)} ${distanceUnit()}`;
+  }
+
+  function renderCalendar() {
+    const grid = $('#calendarGrid');
+    const weekdays = $('#calendarWeekdays');
+    if (!grid || !weekdays || !state.stats) return;
+
+    const bounds = calendarBounds();
+    let month = state.calendarMonth ? monthStart(state.calendarMonth) : bounds.max;
+    if (month < bounds.min) month = bounds.min;
+    if (month > bounds.max) month = bounds.max;
+    state.calendarMonth = month;
+
+    if (state.calendarSelected) {
+      const selected = parseDateOnly(state.calendarSelected);
+      if (!sameMonth(selected, month)) state.calendarSelected = null;
+    }
+    if (!state.calendarSelected && sameMonth(month, bounds.max)) {
+      state.calendarSelected = dayKey(bounds.today);
+    }
+
+    const daily = state.stats.daily || [];
+    const byDate = new Map(daily.map((day) => [day.date, day]));
+    const monthDays = daily.filter((day) => sameMonth(parseDateOnly(day.date), month));
+    const monthRides = monthDays.reduce((sum, day) => sum + (Number(day.workouts) || 0), 0);
+    const monthSeconds = monthDays.reduce((sum, day) => sum + (Number(day.seconds) || 0), 0);
+    const monthDistance = monthDays.reduce((sum, day) => sum + (Number(day.distance_km) || 0), 0);
+
+    $('#calendarTitle').textContent = month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    $('#calendarHint').textContent = monthRides
+      ? `${fmtNumber(monthRides, 0)} ride${monthRides === 1 ? '' : 's'} · ${fmtDuration(monthSeconds, true)} · ${fmtDistance(monthDistance, 1)} ${distanceUnit()}`
+      : 'No rides logged this month';
+
+    const weekStart = calendarWeekStart();
+    weekdays.textContent = '';
+    for (let index = 0; index < 7; index += 1) {
+      const label = document.createElement('span');
+      label.textContent = WEEKDAYS[(weekStart + index) % 7];
+      weekdays.appendChild(label);
+    }
+
+    const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+    const lead = (month.getDay() - weekStart + 7) % 7;
+    const cells = Math.ceil((lead + daysInMonth) / 7) * 7;
+    grid.textContent = '';
+
+    for (let cell = 0; cell < cells; cell += 1) {
+      const dayNumber = cell - lead + 1;
+      if (dayNumber < 1 || dayNumber > daysInMonth) {
+        const blank = document.createElement('span');
+        blank.className = 'calendar-day is-blank';
+        grid.appendChild(blank);
+        continue;
+      }
+
+      const date = new Date(month.getFullYear(), month.getMonth(), dayNumber);
+      const key = dayKey(date);
+      const row = byDate.get(key);
+      const available = date >= bounds.earliest && date <= bounds.today;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'calendar-day';
+      button.dataset.date = key;
+      button.disabled = !available;
+      const level = dayLevel(row);
+      if (level) button.dataset.level = String(level);
+      if (row && row.workouts > 0) button.classList.add('has-workout');
+      if (isSameDay(date, bounds.today)) button.classList.add('is-today');
+      if (key === state.calendarSelected) button.classList.add('is-selected');
+
+      const number = document.createElement('span');
+      number.className = 'calendar-day-num';
+      number.textContent = String(dayNumber);
+      button.appendChild(number);
+
+      if (row && row.workouts > 0) {
+        const dot = document.createElement('span');
+        dot.className = 'calendar-day-dot';
+        // A lone dot marks one ride; two or more show the count.
+        if (row.workouts > 1) dot.textContent = String(row.workouts);
+        button.appendChild(dot);
+      }
+
+      const label = calendarDayLabel(date, row, available);
+      button.setAttribute('aria-label', label);
+      button.title = label;
+      grid.appendChild(button);
+    }
+
+    $('#calendarPrev').disabled = month <= bounds.min;
+    $('#calendarNext').disabled = month >= bounds.max;
+    $('#calendarToday').disabled = sameMonth(month, bounds.max);
+    renderCalendarDetail();
+  }
+
+  function renderCalendarDetail() {
+    const title = $('#calendarDayTitle');
+    const detail = $('#calendarDetail');
+    if (!title || !detail) return;
+    const key = state.calendarSelected;
+    if (!key) {
+      title.textContent = 'No day selected';
+      detail.textContent = 'Pick a day to see rides, time and distance.';
+      return;
+    }
+
+    const date = parseDateOnly(key);
+    title.textContent = date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+    const row = (state.stats?.daily || []).find((day) => day.date === key);
+    if (!row || !row.workouts) {
+      detail.textContent = 'Rest day — no workout recorded.';
+      return;
+    }
+
+    const parts = [
+      `${row.workouts} ride${row.workouts === 1 ? '' : 's'}`,
+      fmtDuration(row.seconds, true),
+      `${fmtDistance(row.distance_km, 1)} ${distanceUnit()}`,
+    ];
+    if (row.avg_cadence !== null && row.avg_cadence !== undefined) {
+      parts.push(`${fmtNumber(row.avg_cadence, 0)} rpm avg`);
+    }
+    detail.textContent = parts.join(' · ');
+  }
+
+  function selectCalendarDay(key) {
+    state.calendarSelected = key;
+    $$('#calendarGrid .calendar-day').forEach((cell) => {
+      cell.classList.toggle('is-selected', cell.dataset.date === key);
+    });
+    renderCalendarDetail();
+  }
+
+  function shiftCalendarMonth(delta) {
+    if (!state.stats) return;
+    const bounds = calendarBounds();
+    const month = state.calendarMonth || bounds.max;
+    const next = new Date(month.getFullYear(), month.getMonth() + delta, 1);
+    if (next < bounds.min || next > bounds.max) return;
+    state.calendarMonth = next;
+    state.calendarSelected = null;
+    renderCalendar();
   }
 
   function renderWorkouts() {
@@ -1101,7 +1302,7 @@
 
   async function fetchStats() {
     try {
-      state.stats = await api(`/api/stats?days=${state.trendDays}`);
+      state.stats = await api(`/api/stats?days=${CALENDAR_DAYS}`);
       renderStats();
     } catch (error) {
       showToast(`Could not load stats: ${error.message}`, 'error');
@@ -1611,10 +1812,12 @@
     });
 
     $$('#rangeTabs button').forEach((button) => {
-      button.addEventListener('click', async () => {
+      button.addEventListener('click', () => {
         state.trendDays = Number(button.dataset.days) || 30;
+        state.trendHover = null;
         $$('#rangeTabs button').forEach((item) => item.classList.toggle('is-active', item === button));
-        await fetchStats();
+        // The stats payload already covers a full year; the chart just slices it.
+        renderStats();
       });
     });
 
@@ -1689,6 +1892,34 @@
         state.trendHover = null;
         drawTrendChart();
       }
+    });
+
+    const calendarGrid = $('#calendarGrid');
+    if (calendarGrid) {
+      calendarGrid.addEventListener('click', (event) => {
+        const cell = event.target.closest('.calendar-day');
+        if (!cell || cell.disabled || !cell.dataset.date) return;
+        selectCalendarDay(cell.dataset.date);
+      });
+      calendarGrid.addEventListener('keydown', (event) => {
+        const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+        if (!step) return;
+        const cells = $$('.calendar-day:not(:disabled)', calendarGrid);
+        const index = cells.indexOf(document.activeElement);
+        if (index === -1) return;
+        event.preventDefault();
+        const target = cells[index + step];
+        if (target) target.focus();
+      });
+    }
+    $('#calendarPrev')?.addEventListener('click', () => shiftCalendarMonth(-1));
+    $('#calendarNext')?.addEventListener('click', () => shiftCalendarMonth(1));
+    $('#calendarToday')?.addEventListener('click', () => {
+      if (!state.stats) return;
+      const bounds = calendarBounds();
+      state.calendarMonth = bounds.max;
+      state.calendarSelected = dayKey(bounds.today);
+      renderCalendar();
     });
 
     const dialog = $('#detailDialog');
