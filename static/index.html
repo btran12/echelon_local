@@ -21,9 +21,10 @@
     }
     document.documentElement.dataset.page =
       location.hash === '#ride' ? 'ride'
-        : location.hash === '#train' ? 'train'
-          : location.hash === '#trends' ? 'trends'
-            : location.hash === '#history' ? 'workouts' : 'live';
+        : location.hash === '#game' ? 'game'
+          : location.hash === '#train' ? 'train'
+            : location.hash === '#trends' ? 'trends'
+              : location.hash === '#history' ? 'workouts' : 'live';
   } catch (error) { /* localStorage may be unavailable */ }
 </script>
 </head>
@@ -45,6 +46,7 @@
   <nav class="mainnav" aria-label="Sections">
     <a href="#live" data-page="live">Live</a>
     <a href="#ride" data-page="ride">Ride</a>
+    <a href="#game" data-page="game">Game</a>
     <a href="#train" data-page="train">Train</a>
     <a href="#trends" data-page="trends">Trends</a>
     <a href="#history" data-page="workouts">Workouts</a>
@@ -170,6 +172,120 @@
       </div>
       <div class="ride-chart">
         <canvas id="rideChart" aria-label="Recent speed"></canvas>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="game" data-page="game" aria-label="Echelon Rush cycling game">
+    <div class="section-head">
+      <div>
+        <p class="eyebrow">Arcade</p>
+        <h2>Echelon Rush</h2>
+        <p class="section-sub">Pedal along a neon coast road. Cadence sets your speed, resistance charges Surge, and you steer between three lanes to grab energy cores and dodge barriers.</p>
+      </div>
+      <div class="section-tools">
+        <span class="hint" id="gameBest">Best: —</span>
+        <button class="btn ghost tiny" id="gameMute" type="button" aria-pressed="false">Sound on</button>
+      </div>
+    </div>
+
+    <div class="game-stage">
+      <div class="game-viewport" id="gameViewport" data-phase="idle">
+        <canvas id="gameCanvas" aria-label="Echelon Rush 3D cycling game"></canvas>
+
+        <div class="game-hud" id="gameHud" hidden>
+          <div class="game-hud-top">
+            <div class="game-hud-panel game-score-panel">
+              <span class="game-hud-label">Score</span>
+              <div class="game-score-line">
+                <strong id="gameScore">0</strong>
+                <em id="gameMultiplier">×1</em>
+              </div>
+            </div>
+            <div class="game-hud-panel game-timer-panel">
+              <span class="game-hud-label">Time left</span>
+              <strong id="gameTimer">1:00</strong>
+              <div class="game-timebar"><i id="gameTimeFill"></i></div>
+            </div>
+            <div class="game-hud-panel game-life-panel">
+              <div class="game-hearts" id="gameHearts" aria-label="Three lives"></div>
+              <button class="game-end-btn" id="gameEnd" type="button">End</button>
+            </div>
+          </div>
+
+          <div class="game-hud-bottom">
+            <div class="game-hud-panel game-meter-panel">
+              <div class="game-metrics">
+                <div><strong id="gameSpeed">0</strong><span id="gameSpeedUnit">mph</span></div>
+                <div><strong id="gameCadence">0</strong><span>rpm</span></div>
+                <div><strong id="gameResistance">0</strong><span>resistance</span></div>
+              </div>
+              <div class="game-surge" id="gameSurge">
+                <span class="game-surge-label">Surge</span>
+                <div class="game-surge-track"><i id="gameSurgeFill"></i></div>
+                <strong id="gameSurgeLabel">0%</strong>
+              </div>
+              <span class="game-signal" id="gameSignal">Live bike data</span>
+            </div>
+            <div class="game-steer" role="group" aria-label="Steer">
+              <button type="button" id="gameLeft" aria-label="Steer left">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+              </button>
+              <button type="button" id="gameRight" aria-label="Steer right">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="game-callout" id="gameCallout" aria-live="polite"></div>
+
+        <div class="game-overlay game-idle" id="gameIdle">
+          <div class="game-panel">
+            <p class="game-kicker">Night coast run</p>
+            <h3>Ready to ride?</h3>
+            <p class="game-lede">Your pedals are the throttle. Hold a smooth cadence to fly down the coast, then swing across the lanes to collect glowing cores.</p>
+            <ul class="game-rules">
+              <li><span>1</span><div><strong>Pedal to move</strong><small>Cadence sets your speed. Stop pedalling and you coast to a halt.</small></div></li>
+              <li><span>2</span><div><strong>Steer the lanes</strong><small>Use ← / → or A / D, swipe the road, or tap the on-screen arrows. Dodge the pink barriers.</small></div></li>
+              <li><span>3</span><div><strong>Charge Surge</strong><small>Higher resistance and a brisk cadence fill the Surge bar: double points and smash through barriers for six seconds.</small></div></li>
+            </ul>
+            <p class="game-label">Run length</p>
+            <div class="segmented game-durations" id="gameDurations" role="group" aria-label="Game length"></div>
+            <div class="game-actions">
+              <button class="btn primary game-start-btn" id="gameStart" type="button">Start ride</button>
+              <span class="game-hint" id="gameHint">Connect your bike to start. The game records the ride like any other workout.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="game-overlay game-countdown" id="gameCountdown" hidden>
+          <span id="gameCountdownValue">3</span>
+          <small>Get the pedals turning</small>
+        </div>
+
+        <div class="game-overlay game-done" id="gameDone" hidden>
+          <div class="game-panel game-done-panel">
+            <p class="game-kicker" id="gameDoneKicker">Run complete</p>
+            <h3 id="gameDoneTitle">Coast cleared</h3>
+            <p class="game-lede" id="gameDoneSub">Nice riding.</p>
+            <div class="game-done-score">
+              <span>Score</span>
+              <strong id="gameDoneScore">0</strong>
+              <em id="gameDoneBest" hidden>New best!</em>
+            </div>
+            <div class="game-done-grid" id="gameDoneGrid"></div>
+            <div class="game-actions">
+              <button class="btn primary game-start-btn" id="gameAgain" type="button">Ride again</button>
+              <button class="btn game-ghost-btn" id="gameChange" type="button">Change length</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="game-fallback" id="gameFallback" hidden>
+          <strong>3D view unavailable</strong>
+          <span>This browser could not start WebGL, so Echelon Rush cannot draw its 3D road. Try a current Chrome, Edge, Firefox or Safari with hardware acceleration switched on.</span>
+        </div>
       </div>
     </div>
   </section>
@@ -602,6 +718,10 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 18a8.5 8.5 0 1 1 15 0"/><path d="M12 18V9"/><circle cx="12" cy="18" r="1.6"/></svg>
     <span>Ride</span>
   </a>
+  <a href="#game" data-page="game">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8h12a4 4 0 0 1 4 4v3a3 3 0 0 1-5.2 2L15 15H9l-1.8 2A3 3 0 0 1 2 15v-3a4 4 0 0 1 4-4z"/><path d="M8 11v3M6.5 12.5h3M15.5 11.5h.01M18 13.5h.01"/></svg>
+    <span>Game</span>
+  </a>
   <a href="#train" data-page="train">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v3.5M8 7h8l-1.4 6h-5.2z"/><path d="M12 13v4.5M8.5 20h7"/></svg>
     <span>Train</span>
@@ -621,7 +741,9 @@
 </nav>
 
 <script src="/static/pwa.js"></script>
+<script src="/static/game-engine.js"></script>
 <script src="/static/trainer.js"></script>
 <script src="/static/app.js"></script>
+<script type="module" src="/static/game.js"></script>
 </body>
 </html>

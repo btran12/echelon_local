@@ -5,7 +5,9 @@ observing notifications, attempting the publicly documented QZ direct challenge-
 flow, and publishing normalized telemetry to a browser dashboard.
 
 The dashboard also keeps a local workout journal: rides you start are recorded,
-saved to SQLite, and charted across days with daily goals and trends.
+saved to SQLite, and charted across days with daily goals and trends. A built-in
+Three.js arcade page, **Echelon Rush**, turns live cadence and resistance into a 3D
+coast-road game while recording the ride like any other workout.
 
 ## Important compatibility notes
 
@@ -154,7 +156,7 @@ Other details:
 
 ## Dashboard and workout history
 
-The browser dashboard has five views:
+The browser dashboard has six views:
 
 - **Live** — just the live metrics (cadence, resistance, estimated speed, distance, elapsed
   time, estimated power) and the session chart. The tracking badge and Start/Stop workout
@@ -165,6 +167,11 @@ The browser dashboard has five views:
   dashboard while open, so nothing but numbers is on screen. The timer and distance follow
   the tracked workout, so they stop when you stop recording rather than showing the bike's
   own session counter.
+- **Game** — **Echelon Rush**, a procedural Three.js night-coast road ride.
+  Your cadence sets your speed, resistance plus cadence charges **Surge**, and you
+  steer between three lanes to collect energy cores and dodge barriers. Runs last
+  60, 90 or 120 seconds and start/stop workout recording automatically. See
+  [Echelon Rush](#echelon-rush).
 - **Train** — interval plans with spoken resistance/cadence coaching. See
   [Workout trainer](#workout-trainer).
 - **Trends** — the daily goal ring and today's totals, then minutes, distance, or average
@@ -193,9 +200,9 @@ Open **Settings** (gear icon in the header) to change, per browser:
 The same dialog holds the API URL when the hosted build needs it.
 
 On phones and touch-first tablets the views become separate pages navigated from a floating,
-glass-style bar at the bottom. Live, Ride, Train, Trends, and Workouts each deep-link by hash
-(`#live`, `#ride`, `#train`, `#trends`, `#history`), and on wider screens the dashboard keeps the
-single scrolling layout with the top navigation.
+glass-style bar at the bottom. Live, Ride, Game, Train, Trends, and Workouts each deep-link by
+hash (`#live`, `#ride`, `#game`, `#train`, `#trends`, `#history`), and on wider screens the
+dashboard keeps the single scrolling layout with the top navigation.
 
 The mobile layout triggers on `(max-width: 880px)` **or** on `(pointer: coarse) and
 (hover: none)`, so a tablet in landscape — 1024×768 is wider than the breakpoint — still gets
@@ -203,8 +210,9 @@ the bottom bar and no header instead of the desktop chrome. Devices with a real 
 device, including touch laptops with a trackpad, keep the desktop layout.
 
 Phones have **no header**: it costs vertical space and duplicates what the bottom bar does,
-so the bar carries a sixth item, **Settings**. The page uses `env(safe-area-inset-*)` at the
-top and bottom so it still sits correctly in a standalone app window or under a notch.
+so the bar carries **Settings** alongside the six views. The page uses
+`env(safe-area-inset-*)` at the top and bottom so it still sits correctly in a standalone app
+window or under a notch.
 
 ### Install as an app (PWA)
 
@@ -230,9 +238,10 @@ changes. CSV export keeps `distance_km` and `avg_speed` (km/h) columns.
 
 ### How recording works
 
-- Nothing is recorded until you press **Start workout** (or a trainer plan starts one).
-  Telemetry that arrives while no session is active is shown but not saved, so the app
-  never invents a ride you did not ask for.
+- Nothing is recorded until you press **Start workout** (or a trainer plan or game run
+  starts one). Telemetry that arrives while no session is active is shown but not saved, so
+  the app never invents a ride you did not ask for. Ending a game run early, or navigating
+  away from the Game page while it is running, stops the game and saves its workout.
 - One sample is stored every 5 seconds. The workout row is checkpointed every 30 seconds
   so a crash loses at most half a minute of samples.
 - A workout is saved when you press **Stop workout**, disconnect, or shut the server down.
@@ -272,6 +281,41 @@ your own timezone.
 
 The dashboard can deep-link directly to a session, e.g.
 `http://127.0.0.1:8000/?workout=12`.
+
+## Echelon Rush
+
+The **Game** tab (`#game`) is a 3D arcade ride down a neon night coast, built with a
+vendored copy of [Three.js](https://threejs.org/) (`r160`, ES module). It works in every
+build — `python app.py`, the browser/Web Bluetooth build and the AWS build — without any
+CDN, model, texture or audio downloads: the road, sea, sky, rider, bike, cores and barriers
+are generated in code.
+
+- **Your pedals are the throttle** — live cadence sets the target speed (`0.16` world
+  units/s per rpm), eased so the rider accelerates and coasts naturally. Resistance does not
+  change the bike; it feeds the Surge meter, which charges faster at higher resistance and
+  cadence. The game never sends resistance commands to the bike.
+- **Steer three lanes** — use `←` / `→` or `A` / `D`, swipe left/right on the road, or tap
+  the on-screen arrow buttons. Collect glowing **energy cores** for points and to build a
+  combo: every four cores in a row raises the multiplier up to ×5, and a barrier hit resets
+  the chain. Distance also adds to the score.
+- **Dodge barriers** — you have three lives. A barrier hit costs one, slows you briefly and
+  gives a short mercy window; losing all three ends the run. Every spawn row leaves at least
+  one lane open.
+- **Surge** — at full charge (higher resistance and a brisk cadence fill it fastest), Surge
+  triggers automatically for six seconds: double points, a barrier-smashing shield and a
+  little extra speed.
+- **Run lengths and recording** — choose 60, 90 or 120 seconds. Starting a run calls the
+  same workout recorder as the Live page's **Start workout** button, and finishing, wiping
+  out or ending early saves the ride to history and trends. Leaving the Game page mid-run
+  also ends the game and stops recording. The selected length, sound preference and personal
+  best score are stored in this browser only.
+- **Requirements** — a browser with WebGL and a connected bike. Without WebGL the page shows
+  a short explanation instead of the 3D view; without a bike the start button waits for a
+  connection. A trainer plan and a game run cannot record at the same time.
+
+The rules live in the pure, Node-testable `static/game-engine.js`; `static/game-world.js`
+owns the Three.js scene and `static/game.js` wires the HUD, sound, input and workout
+recording. `tests/test_game.py` runs `tests/game_checks.js` against the engine.
 
 ## Workout trainer
 

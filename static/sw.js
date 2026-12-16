@@ -11,13 +11,17 @@
  * Never touched: /api/*, /ws/*, /status, /events, non-GET, cross-origin (the
  * Kokoro CDN and the API Gateway).
  */
-const CACHE = 'echelon-shell-v1';
+const CACHE = 'echelon-shell-v2';
 const SHELL = [
   './',
   'index.html',
   'styles.css',
   'app.js',
   'trainer.js',
+  'game-engine.js',
+  'game-world.js',
+  'game.js',
+  'vendor/three.module.min.js',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',

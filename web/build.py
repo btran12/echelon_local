@@ -33,37 +33,81 @@ STYLES_LINK = '<link rel="stylesheet" href="/static/styles.css">'
 APP_SCRIPT = '<script src="/static/app.js"></script>'
 TRAINER_SCRIPT = '<script src="/static/trainer.js"></script>'
 PWA_SCRIPT = '<script src="/static/pwa.js"></script>'
-SHARED_ASSETS = ("styles.css", "pwa.js", "trainer.js", "app.js")
+GAME_ENGINE_SCRIPT = '<script src="/static/game-engine.js"></script>'
+GAME_SCRIPT = '<script type="module" src="/static/game.js"></script>'
+SHARED_ASSETS = (
+    "styles.css",
+    "pwa.js",
+    "trainer.js",
+    "game-engine.js",
+    "game-world.js",
+    "game.js",
+    "app.js",
+)
 PWA_ASSETS = ("manifest.webmanifest", "sw.js")
 WEBBT_ASSETS = ("webbt-protocol.js", "webbt-store.js", "webbt.js")
+VENDOR_ASSETS = ("vendor/three.module.min.js",)
+# ES module imports are relative to the importing file. Version them in the
+# copied output as well so a cached game-world.js cannot lag behind game.js.
+MODULE_IMPORTS = {
+    "game.js": ("game-world.js",),
+    "game-world.js": ("vendor/three.module.min.js",),
+}
 
 
 def _source_index() -> str:
     index = (STATIC / "index.html").read_text(encoding="utf-8")
-    if any(tag not in index for tag in (STYLES_LINK, APP_SCRIPT, TRAINER_SCRIPT, PWA_SCRIPT)):
+    required = (
+        STYLES_LINK,
+        APP_SCRIPT,
+        TRAINER_SCRIPT,
+        PWA_SCRIPT,
+        GAME_ENGINE_SCRIPT,
+        GAME_SCRIPT,
+    )
+    if any(tag not in index for tag in required):
         raise SystemExit("static/index.html no longer matches the expected asset tags")
     return (
         index.replace(STYLES_LINK, '<link rel="stylesheet" href="styles.css">')
         .replace(TRAINER_SCRIPT, '<script src="trainer.js"></script>')
         .replace(PWA_SCRIPT, '<script src="pwa.js"></script>')
+        .replace(GAME_ENGINE_SCRIPT, '<script src="game-engine.js"></script>')
+        .replace(GAME_SCRIPT, '<script type="module" src="game.js"></script>')
     )
 
 
 def _copy_shared(out: Path) -> None:
     for name in (*SHARED_ASSETS, *PWA_ASSETS):
         shutil.copyfile(STATIC / name, out / name)
+    for name in VENDOR_ASSETS:
+        target = out / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(STATIC / name, target)
     shutil.copytree(STATIC / "icons", out / "icons", dirs_exist_ok=True)
+
+
+def _version(out: Path, names: tuple[str, ...]) -> str:
+    digest = hashlib.sha256()
+    for name in names:
+        digest.update((out / name).read_bytes())
+    return digest.hexdigest()[:10]
 
 
 def _stamp(index: str, out: Path, names: tuple[str, ...]) -> str:
     """Version asset URLs so a deploy never pairs a new index with an old script."""
-    digest = hashlib.sha256()
-    for name in names:
-        digest.update((out / name).read_bytes())
-    version = digest.hexdigest()[:10]
+    version = _version(out, (*names, *VENDOR_ASSETS))
     for name in names:
         index = index.replace(f'"{name}"', f'"{name}?v={version}"')
     return index
+
+
+def _stamp_module_imports(out: Path, version: str) -> None:
+    for name, dependencies in MODULE_IMPORTS.items():
+        path = out / name
+        source = path.read_text(encoding="utf-8")
+        for dependency in dependencies:
+            source = source.replace(f"'./{dependency}'", f"'./{dependency}?v={version}'")
+        path.write_text(source, encoding="utf-8")
 
 
 def build_cloud(out: Path, api_url: str) -> None:
@@ -81,7 +125,9 @@ def build_cloud(out: Path, api_url: str) -> None:
     _copy_shared(out)
     shutil.copyfile(WEB / "cloud.js", out / "cloud.js")
 
-    index = _stamp(index, out, (*SHARED_ASSETS, "cloud.js"))
+    names = (*SHARED_ASSETS, "cloud.js")
+    index = _stamp(index, out, names)
+    _stamp_module_imports(out, _version(out, (*names, *VENDOR_ASSETS)))
     (out / "index.html").write_text(index, encoding="utf-8")
 
     (out / "config.js").write_text(
@@ -104,7 +150,9 @@ def build_webbt(out: Path) -> None:
     for name in WEBBT_ASSETS:
         shutil.copyfile(WEB / name, out / name)
 
-    index = _stamp(index, out, (*SHARED_ASSETS, *WEBBT_ASSETS))
+    names = (*SHARED_ASSETS, *WEBBT_ASSETS)
+    index = _stamp(index, out, names)
+    _stamp_module_imports(out, _version(out, (*names, *VENDOR_ASSETS)))
     (out / "index.html").write_text(index, encoding="utf-8")
 
 

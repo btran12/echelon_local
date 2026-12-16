@@ -160,7 +160,7 @@
   }
 
   // ------------------------------------------------------------------ pages
-  const PAGE_HASHES = { '#live': 'live', '#ride': 'ride', '#train': 'train', '#trends': 'trends', '#history': 'workouts' };
+  const PAGE_HASHES = { '#live': 'live', '#ride': 'ride', '#game': 'game', '#train': 'train', '#trends': 'trends', '#history': 'workouts' };
 
   function currentPage() {
     return PAGE_HASHES[location.hash] || 'live';
@@ -224,6 +224,7 @@
   window.EchelonRide = {
     startWorkout,
     stopWorkout,
+    showToast,
     isConnected: () => Boolean(state.status && state.status.connected),
     formatDistance: (km) => (km === null || km === undefined ? null : fmtNumber(convertDistance(km), 2)),
     distanceUnit: () => distanceUnit(),
@@ -829,6 +830,7 @@
     if (telemetry) state.telemetry = telemetry;
     renderRide();
     if (window.EchelonTrainer) window.EchelonTrainer.updateTelemetry(state.telemetry);
+    if (window.EchelonGame) window.EchelonGame.updateTelemetry(state.telemetry);
     if (!telemetry) return;
     const cadence = telemetry.cadence_rpm;
     const resistance = telemetry.resistance;

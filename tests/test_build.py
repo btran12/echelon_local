@@ -25,6 +25,9 @@ class BuildLayoutTests(unittest.TestCase):
             self.assertIn('src="webbt.js', root)
             self.assertIn('src="trainer.js', root)
             self.assertIn('src="app.js', root)
+            self.assertIn('src="game-engine.js', root)
+            self.assertIn('type="module" src="game.js', root)
+            self.assertNotIn("/static/", root)
             self.assertNotIn("cloud.js", root)
             self.assertNotIn("config.js", root)
 
@@ -33,17 +36,41 @@ class BuildLayoutTests(unittest.TestCase):
             self.assertIn('src="config.js', aws)
             self.assertIn('src="trainer.js', aws)
             self.assertIn('src="app.js', aws)
+            self.assertIn('src="game-engine.js', aws)
+            self.assertIn('type="module" src="game.js', aws)
+            self.assertNotIn("/static/", aws)
             self.assertNotIn("webbt", aws)
 
-            for name in ("app.js", "trainer.js", "styles.css", "webbt.js", "webbt-protocol.js", "webbt-store.js"):
+            game_assets = (
+                "app.js", "trainer.js", "styles.css", "game-engine.js",
+                "game-world.js", "game.js", "vendor/three.module.min.js",
+            )
+            for name in (*game_assets, "webbt.js", "webbt-protocol.js", "webbt-store.js"):
                 self.assertTrue((out / name).is_file(), name)
-            for name in ("app.js", "trainer.js", "styles.css", "cloud.js", "config.js"):
+            for name in (*game_assets, "cloud.js", "config.js"):
                 self.assertTrue((out / "aws" / name).is_file(), name)
+
+            # Module imports are versioned in the built output so the 3D layer
+            # and its vendored Three.js can never drift from the page shell.
+            for root_dir in (out, out / "aws"):
+                game = (root_dir / "game.js").read_text(encoding="utf-8")
+                world = (root_dir / "game-world.js").read_text(encoding="utf-8")
+                self.assertRegex(game, r"'\./game-world\.js\?v=[0-9a-f]{10}'")
+                self.assertRegex(world, r"'\./vendor/three\.module\.min\.js\?v=[0-9a-f]{10}'")
 
             self.assertTrue((out / ".nojekyll").is_file())
             # The earlier layout nested the browser build one level down.
             self.assertFalse((out / "webbt").exists())
             self.assertIn(API_URL, (out / "aws" / "config.js").read_text(encoding="utf-8"))
+
+    def test_service_worker_shell_includes_the_game(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "dist"
+            build(out, API_URL)
+            sw = (out / "sw.js").read_text(encoding="utf-8")
+            for name in ("game-engine.js", "game-world.js", "game.js", "vendor/three.module.min.js"):
+                self.assertIn(f"'{name}'", sw)
+            self.assertIn("echelon-shell-v2", sw)
 
     def test_both_variants_are_installable(self):
         with tempfile.TemporaryDirectory() as tmp:
