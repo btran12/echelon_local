@@ -181,7 +181,7 @@
       <div>
         <p class="eyebrow">Arcade</p>
         <h2>Echelon Rush</h2>
-        <p class="section-sub">Pedal along a neon coast road. Cadence sets your speed, resistance charges Surge, and you steer between three lanes to grab energy cores and dodge barriers.</p>
+        <p class="section-sub">Pedal along a neon coast road. Cadence sets your speed, resistance charges Surge, and auto-steer handles the lanes to grab energy cores and dodge barriers.</p>
       </div>
       <div class="section-tools">
         <span class="hint" id="gameBest">Best: —</span>
@@ -227,11 +227,11 @@
               </div>
               <span class="game-signal" id="gameSignal">Live bike data</span>
             </div>
-            <div class="game-steer" role="group" aria-label="Steer">
-              <button type="button" id="gameLeft" aria-label="Steer left">
+            <div class="game-steer" role="group" aria-label="Nudge lane">
+              <button type="button" id="gameLeft" aria-label="Nudge left">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
               </button>
-              <button type="button" id="gameRight" aria-label="Steer right">
+              <button type="button" id="gameRight" aria-label="Nudge right">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
               </button>
             </div>
@@ -244,17 +244,17 @@
           <div class="game-panel">
             <p class="game-kicker">Night coast run</p>
             <h3>Ready to ride?</h3>
-            <p class="game-lede">Your pedals are the throttle. Hold a smooth cadence to fly down the coast, then swing across the lanes to collect glowing cores.</p>
+            <p class="game-lede">Your pedals are the throttle. Hold a smooth cadence to fly down the coast while auto-steer dodges barriers and collects glowing cores for you.</p>
             <ul class="game-rules">
               <li><span>1</span><div><strong>Pedal to move</strong><small>Cadence sets your speed. Stop pedalling and you coast to a halt.</small></div></li>
-              <li><span>2</span><div><strong>Steer the lanes</strong><small>Use ← / → or A / D, swipe the road, or tap the on-screen arrows. Dodge the pink barriers.</small></div></li>
+              <li><span>2</span><div><strong>Auto-steer handles the lanes</strong><small>Indoor bikes cannot steer, so the game picks your line, dodges pink barriers and chases cores. You can still nudge lanes with ← / →, A / D, swipe, or the arrows.</small></div></li>
               <li><span>3</span><div><strong>Charge Surge</strong><small>Higher resistance and a brisk cadence fill the Surge bar: double points and smash through barriers for six seconds.</small></div></li>
             </ul>
             <p class="game-label">Run length</p>
             <div class="segmented game-durations" id="gameDurations" role="group" aria-label="Game length"></div>
             <div class="game-actions">
               <button class="btn primary game-start-btn" id="gameStart" type="button">Start ride</button>
-              <span class="game-hint" id="gameHint">Connect your bike to start. The game records the ride like any other workout.</span>
+              <span class="game-hint" id="gameHint">Connect your bike to start. Auto-steer handles the lanes and the ride is recorded like any other workout.</span>
             </div>
           </div>
         </div>

@@ -11,7 +11,7 @@ const {
   SURGE_SECONDS, SURGE_SPEED_FACTOR, SURGE_SCORE_FACTOR, SLOW_FACTOR,
   OBSTACLE_CLEAR_Z, SPAWN_DISTANCE, ORB_POINTS,
   createRng, speedForCadence, speedKph, multiplierForChain, chargeRate,
-  createState, steer, step, effectiveSpeed, summary,
+  createState, steer, autoSteer, step, effectiveSpeed, summary,
 } = engine;
 
 const checks = [];
@@ -443,6 +443,102 @@ check('steering works in both directions from the centre',
   check('at least one barrier or core crosses the player when fast',
     state.objects.some((object) => object.dz <= OBSTACLE_CLEAR_Z && object.resolved) || seen.size > 80,
     { objects: state.objects.length, spawned: seen.size });
+}
+
+/* -------------------------------------------------------- auto-steer */
+{
+  const state = isolate(createState({ duration: 60, seed: 51, autoSteer: true }));
+  const idleBefore = state.lane;
+  check('auto-steer waits for the rider to move', autoSteer(state) === false && state.lane === idleBefore);
+
+  state.speed = 10;
+  state.lane = 1;
+  put(state, 'barrier', 1, 10);
+  put(state, 'orb', 0, 10);
+  const moved = autoSteer(state);
+  check('auto-steer leaves a blocked lane and prefers a safe core lane',
+    moved === true && state.lane === 0, { lane: state.lane });
+  check('auto-steer ignored once the run is finished', (() => {
+    const done = isolate(createState({ duration: 60, seed: 52, autoSteer: true }));
+    done.speed = 10;
+    done.lane = 0;
+    done.nextSpawnAt = 1e9;
+    put(done, 'barrier', 0, 8);
+    put(done, 'barrier', 1, 8);
+    done.phase = 'finished';
+    return autoSteer(done) === false && done.lane === 0;
+  })());
+
+  // Two-barrier row with the centre lane as the only opening: the bike needs
+  // to cross two lanes without touching either barrier.
+  const slalom = isolate(createState({ duration: 60, seed: 53, autoSteer: true }));
+  slalom.speed = 12;
+  slalom.lane = 0;
+  put(slalom, 'barrier', 0, 8);
+  put(slalom, 'barrier', 1, 8);
+  let slalomEvents = [];
+  for (let index = 0; index < 80 && slalom.phase === 'running'; index += 1) {
+    slalomEvents.push(...step(slalom, dt, { cadence_rpm: 90, resistance: 8 }));
+  }
+  check('auto-steer crosses a double-barrier row unharmed',
+    slalom.lane === 2 && slalom.crashes === 0 && slalom.lives === LIVES
+    && !slalomEvents.some((event) => event.type === 'hit'),
+    { lane: slalom.lane, crashes: slalom.crashes, events: slalomEvents.map((event) => event.type) });
+
+  // A barrier directly in the current lane is smashed while Surge is active,
+  // not dodged.
+  const surge = isolate(createState({ duration: 60, seed: 54, autoSteer: true }));
+  surge.speed = 10;
+  surge.lane = 0;
+  surge.surgeTime = 5;
+  surge.invuln = 5;
+  put(surge, 'barrier', 0, 5);
+  let smashEvents = [];
+  for (let index = 0; index < 80 && surge.phase === 'running'; index += 1) {
+    smashEvents.push(...step(surge, dt, { cadence_rpm: 90, resistance: 8 }));
+  }
+  check('auto-steer smashes barriers during Surge instead of dodging',
+    smashEvents.some((event) => event.type === 'smash' && event.surge === true)
+    && surge.crashes === 0 && surge.lives === LIVES,
+    { lane: surge.lane, events: smashEvents.map((event) => event.type) });
+
+  // Full runs using only telemetry: no manual steer calls at all.
+  for (const seed of [1, 42, 123, 777]) {
+    const auto = createState({ duration: 60, seed, autoSteer: true });
+    run(auto, 60.5, { cadence_rpm: 90, resistance: 12 });
+    const sum = summary(auto);
+    check(`auto-steer completes a 60s ride unharmed (seed ${seed})`,
+      auto.phase === 'finished' && auto.finishReason === 'time'
+      && sum.completed === true && sum.crashes === 0 && sum.lives === LIVES
+      && sum.pickups > 25 && sum.score > 10000,
+      { phase: auto.phase, reason: auto.finishReason, crashes: sum.crashes, pickups: sum.pickups, score: sum.score });
+  }
+
+  const fast = createState({ duration: 120, seed: 909, autoSteer: true });
+  const fastEvents = [];
+  run(fast, 120.5, { cadence_rpm: 110, resistance: 18 }, (snapshot, index, stepEvents) => {
+    fastEvents.push(...stepEvents);
+  });
+  check('auto-steer survives a fast 120s ride and still collects cores',
+    fast.phase === 'finished' && fast.crashes === 0 && fast.pickups > 60
+    && fast.surges >= 1 && fastEvents.filter((event) => event.type === 'finish').length === 1,
+    { phase: fast.phase, crashes: fast.crashes, pickups: fast.pickups, surges: fast.surges });
+
+  // Manual nudge still works, and safety takes over again on the next step.
+  const nudged = isolate(createState({ duration: 60, seed: 55, autoSteer: true }));
+  nudged.speed = 10;
+  nudged.lane = 1;
+  put(nudged, 'orb', 1, 9);
+  check('manual nudge moves the lane while auto-steer is enabled',
+    steer(nudged, 'right') === true && nudged.lane === 2);
+  const safety = isolate(createState({ duration: 60, seed: 56, autoSteer: true }));
+  safety.speed = 10;
+  safety.lane = 0;
+  put(safety, 'barrier', 1, 8);
+  steer(safety, 'right');
+  autoSteer(safety);
+  check('auto-steer protects after a manual nudge into a blocked lane',
+    safety.lane === 0, safety.lane);
 }
 
 /* ------------------------------------------------------- determinism */

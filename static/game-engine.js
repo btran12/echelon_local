@@ -22,7 +22,7 @@
   const SLOW_FACTOR = 0.42;
   const INVULN_SECONDS = 1.4;
   const OBSTACLE_CLEAR_Z = 0.55;
-  const SPAWN_DISTANCE = 150;
+  const SPAWN_DISTANCE = 80;
   const FIRST_SPAWN_DISTANCE = 30;
   const SPEED_PER_RPM = 0.16;
   const MAX_SPEED = 26;
@@ -108,6 +108,7 @@
       nextObjectId: 1,
       nextSpawnAt: FIRST_SPAWN_DISTANCE,
       objects: [],
+      autoSteer: Boolean(opts.autoSteer),
     };
   }
 
@@ -206,6 +207,84 @@
     return true;
   }
 
+  // Indoor bikes have no steering sensor, so the autopilot reads the road and
+  // picks a lane: it clears the nearest barriers first, then chases the nearest
+  // reachable energy core. Manual steer() input can still nudge the bike, and
+  // the autopilot takes over again on the next step whenever safety requires it.
+  function autoSteer(state) {
+    if (!state || state.phase !== 'running') return false;
+    const speed = effectiveSpeed(state);
+    if (speed < 0.25) return false;
+
+    const barTrigger = Math.max(14, speed * 0.82 + 6);
+    const clearHorizon = barTrigger + 8;
+    const orbLook = Math.max(20, speed * 1.2 + 8);
+    const barriers = [Infinity, Infinity, Infinity];
+    const orbs = [Infinity, Infinity, Infinity];
+
+    // During Surge the shield lets us smash straight through barriers, so keep
+    // chasing cores instead of dodging.
+    const shielded = state.surgeTime > 0;
+    for (const object of state.objects) {
+      if (object.resolved) continue;
+      const lane = object.lane;
+      if (lane < 0 || lane >= LANE_COUNT) continue;
+      if (object.type === 'barrier') {
+        if (!shielded && object.dz < barriers[lane]) barriers[lane] = object.dz;
+      } else if (object.type === 'orb' && object.dz <= orbLook && object.dz > OBSTACLE_CLEAR_Z) {
+        if (object.dz < orbs[lane]) orbs[lane] = object.dz;
+      }
+    }
+
+    const current = state.lane;
+    let target = current;
+
+    if (barriers[current] <= barTrigger) {
+      // Barrier in our lane: move to the lane whose next barrier is furthest
+      // away. A core in that lane is only a tie-breaker once it is past the
+      // barrier, so the bike never chases a core into a known obstacle.
+      let bestScore = -Infinity;
+      for (let lane = 0; lane < LANE_COUNT; lane += 1) {
+        let score = Math.min(barriers[lane], clearHorizon) * 10;
+        const orbDz = orbs[lane];
+        if (orbDz <= orbLook && barriers[lane] > orbDz + 3) score += 2;
+        if (lane === current) score += 0.5;
+        if (score > bestScore) {
+          bestScore = score;
+          target = lane;
+        }
+      }
+    } else {
+      // No barrier imminent: drift toward the nearest reachable core. Stay in
+      // the current lane unless another lane has a clearly closer core so the
+      // bike does not ricochet between equal options (and keeps orb chains).
+      const currentReachable = orbs[current] <= orbLook && barriers[current] > orbs[current] + 3;
+      let bestDz = currentReachable ? orbs[current] + 3 : Infinity;
+      for (let lane = 0; lane < LANE_COUNT; lane += 1) {
+        if (lane === current) continue;
+        const orbDz = orbs[lane];
+        if (orbDz > orbLook || barriers[lane] <= orbDz + 3) continue;
+        if (barriers[lane] <= barTrigger) continue;
+        // Do not cross a lane that has an imminent barrier to reach a core.
+        const minLane = Math.min(current, lane);
+        const maxLane = Math.max(current, lane);
+        let crossed = false;
+        for (let between = minLane + 1; between < maxLane; between += 1) {
+          if (barriers[between] <= barTrigger) { crossed = true; break; }
+        }
+        if (crossed) continue;
+        if (orbDz < bestDz) {
+          bestDz = orbDz;
+          target = lane;
+        }
+      }
+    }
+
+    if (target === current) return false;
+    const direction = target < current ? -1 : 1;
+    return steer(state, direction);
+  }
+
   function step(state, dt, telemetry) {
     const events = [];
     if (!state || state.phase !== 'running') return events;
@@ -248,6 +327,7 @@
     state.score += travelled * SCORE_PER_UNIT * state.multiplier * surgeFactor;
 
     while (state.distance >= state.nextSpawnAt) spawnPattern(state);
+    if (state.autoSteer) autoSteer(state);
 
     for (const object of state.objects) {
       object.dz -= travelled;
@@ -350,6 +430,7 @@
     chargeRate,
     createState,
     steer,
+    autoSteer,
     step,
     effectiveSpeed,
     summary,

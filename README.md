@@ -168,10 +168,10 @@ The browser dashboard has six views:
   the tracked workout, so they stop when you stop recording rather than showing the bike's
   own session counter.
 - **Game** — **Echelon Rush**, a procedural Three.js night-coast road ride.
-  Your cadence sets your speed, resistance plus cadence charges **Surge**, and you
-  steer between three lanes to collect energy cores and dodge barriers. Runs last
-  60, 90 or 120 seconds and start/stop workout recording automatically. See
-  [Echelon Rush](#echelon-rush).
+  Your cadence sets your speed, resistance plus cadence charges **Surge**, and
+  auto-steer picks lanes to collect energy cores and dodge barriers (no bike
+  steering needed). Runs last 60, 90 or 120 seconds and start/stop workout
+  recording automatically. See [Echelon Rush](#echelon-rush).
 - **Train** — interval plans with spoken resistance/cadence coaching. See
   [Workout trainer](#workout-trainer).
 - **Trends** — the daily goal ring and today's totals, then minutes, distance, or average
@@ -294,10 +294,13 @@ are generated in code.
   units/s per rpm), eased so the rider accelerates and coasts naturally. Resistance does not
   change the bike; it feeds the Surge meter, which charges faster at higher resistance and
   cadence. The game never sends resistance commands to the bike.
-- **Steer three lanes** — use `←` / `→` or `A` / `D`, swipe left/right on the road, or tap
-  the on-screen arrow buttons. Collect glowing **energy cores** for points and to build a
-  combo: every four cores in a row raises the multiplier up to ×5, and a barrier hit resets
-  the chain. Distance also adds to the score.
+- **Auto-steer** — indoor bikes have no steering sensor, so the game steers for you: it
+  pulls out of the lane with the nearest barrier and drifts toward the closest reachable
+  **energy core**, collecting them for points and building a combo. Every four cores in a row
+  raises the multiplier up to ×5, and a barrier hit resets the chain. Distance also adds to
+  the score. During Surge the auto-pilot stops dodging and steers through barriers to smash
+  them. On a keyboard or touch screen you can still nudge lanes with `←` / `→`, `A` / `D`,
+  swipe left/right, or the on-screen arrows; safety always wins on the next frame.
 - **Dodge barriers** — you have three lives. A barrier hit costs one, slows you briefly and
   gives a short mercy window; losing all three ends the run. Every spawn row leaves at least
   one lane open.

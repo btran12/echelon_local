@@ -281,7 +281,7 @@ function updateStartState() {
     warn = true;
     message = 'Connect your bike in Settings, then come back to ride. The game uses your live cadence and resistance.';
   } else {
-    message = 'Bike connected. Cadence sets speed, resistance charges Surge, and the ride is saved to your workouts.';
+    message = 'Bike connected. Cadence sets speed, resistance charges Surge, auto-steer handles the lanes, and the ride is saved to your workouts.';
   }
   ui.dom.start.disabled = disabled;
   ui.dom.hint.textContent = message;
@@ -403,7 +403,9 @@ function startGame() {
 
 function beginRun() {
   const seed = ((Date.now() ^ Math.floor(Math.random() * 0xFFFFFFFF)) >>> 0);
-  ui.game = ENGINE.createState({ duration: ui.duration, seed });
+  // Indoor bikes have no steering sensor: let the game pick lines and collect
+  // cores automatically. Manual steering remains available as an optional nudge.
+  ui.game = ENGINE.createState({ duration: ui.duration, seed, autoSteer: true });
   ui.lastMultiplier = 1;
   ui.lastLives = ui.game.lives;
   setPhase('running');
@@ -507,7 +509,7 @@ function updateHud(live) {
     dom.hud.classList.remove('is-shielded');
   }
 
-  let signal = 'Live bike data';
+  let signal = 'Auto-steer on \u00b7 Live bike data';
   let warn = false;
   if (!connected()) {
     signal = 'Bike disconnected \u2014 reconnect in Settings to keep riding.';
